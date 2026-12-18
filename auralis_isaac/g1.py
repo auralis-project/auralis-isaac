@@ -5,6 +5,7 @@ import math
 import time
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from .spatial import SpatialSensor, harmonics, rotation
@@ -17,6 +18,7 @@ class JointMotors:
         self.fs = sensor.fs
         self.block = sensor.block
         self.gain = gain
+        self.direct = sensor.direct
         self.phase = sensor.history.new_zeros(len(sensor.history), 2)
         self.speed = torch.zeros_like(self.phase)
         self.t = torch.arange(self.block, device=self.phase.device) / self.fs
@@ -48,15 +50,48 @@ class JointMotors:
         self.history.copy_(window[..., -256:])
         d = relative.norm(dim=-1, keepdim=True).clamp_min(0.1)
         x = torch.fft.rfft(window) * torch.exp(self.omega * d) / d
+        if self.direct is not None:
+            filters = torch.fft.rfft(self.direct(relative), n=self.n)
+            out = (x[:, :, None] * filters).sum(1)
+            return torch.fft.irfft(out, n=self.n)[..., -self.block :]
         field = harmonics(relative / d).transpose(1, 2).to(x.dtype) @ x
         out = torch.stack([(field * h).sum(1) for h in self.decoder], 1)
         return torch.fft.irfft(out, n=self.n)[..., -self.block :]
 
 
+class MicrophoneFIR:
+    """Optional causal transducer/electronics responses, after acoustic mixing."""
+
+    def __init__(self, path, sensor):
+        with np.load(path) as data:
+            if int(data["fs"]) != sensor.fs:
+                raise ValueError("Calibration and renderer sampling rates differ")
+            fir = sensor.history.new_tensor(data["fir"])
+        if fir.ndim != 2 or fir.size(0) != 4 or fir.size(1) < 1:
+            raise ValueError("Expected FIR taps [4, samples]")
+        if not fir.isfinite().all() or not fir.abs().amax(1).gt(0).all():
+            raise ValueError("Invalid microphone FIR")
+        self.block = sensor.block
+        self.n = self.block + fir.size(1) - 1
+        self.response = torch.fft.rfft(fir, n=self.n)
+        self.history = fir.new_zeros(len(sensor.history), 4, fir.size(1) - 1)
+
+    def reset(self, ids):
+        self.history[ids] = 0
+
+    def __call__(self, audio):
+        window = torch.cat((self.history, audio), -1)
+        self.history.copy_(window[..., self.block :])
+        y = torch.fft.irfft(torch.fft.rfft(window) * self.response, n=self.n)
+        return y[..., -self.block :]
+
+
 class G1Audio:
     """Attach the array to head_link. Inputs are in each acoustic room's local frame."""
 
-    def __init__(self, env, field, device_ir, slots=2, motor_gain=0.003, mount=None):
+    def __init__(
+        self, env, field, device_ir, slots=2, motor_gain=0.003, mount=None, calibration=None
+    ):
         self.scene = env.scene
         robot = self.scene["robot"]
         self.head = robot.body_names.index("head_link")
@@ -69,12 +104,15 @@ class G1Audio:
             field, device_ir, env.num_envs, slots, round(samples), env.device
         )
         self.motors = JointMotors(self.sensor, motor_gain)
+        self.mics = MicrophoneFIR(calibration, self.sensor) if calibration else None
         self.mount = self.sensor.mount if mount is None else self.sensor.history.new_tensor(mount)
         self.origin = self.mount.new_tensor(self.sensor.scene.get("robot", [3.5, 3.0, 0.0]))
 
     def reset(self, ids=slice(None)):
         self.sensor.reset(ids)
         self.motors.reset(ids)
+        if self.mics is not None:
+            self.mics.reset(ids)
 
     @torch.no_grad()
     def observe(self, sources, dry):
@@ -88,7 +126,8 @@ class G1Audio:
         audio = self.sensor.render(pos, q, sources, dry)
         relative = (xyz[:, self.knees] - center[:, None]) @ rot
         self.motor_audio = self.motors.render(data.joint_vel.torch[:, self.joints], relative)
-        return audio + self.motor_audio
+        mixed = audio + self.motor_audio
+        return self.mics(mixed) if self.mics is not None else mixed
 
 
 def balance(robot, action):
@@ -136,7 +175,14 @@ def trial(env, args):
         dry[:, 1].normal_(std=0.12)
         return sources, dry
 
-    env = AcousticG1(env, args.field, args.device_ir, signal, motor_gain=args.motor_gain)
+    env = AcousticG1(
+        env,
+        args.field,
+        args.device_ir,
+        signal,
+        motor_gain=args.motor_gain,
+        calibration=args.calibration,
+    )
     audio = env.audio
     sensor = audio.sensor
     obs, _ = env.reset()
@@ -257,6 +303,7 @@ def run(directory):
     p.add_argument("--num-envs", type=int, default=8)
     p.add_argument("--steps", type=int, default=10)
     p.add_argument("--motor-gain", type=float, default=0.003)
+    p.add_argument("--calibration", type=Path)
     p.add_argument("--record")
     p.add_argument("--passive", action="store_true", help="Disable ankle corrections")
     p.add_argument("--seed", type=int, default=42)

@@ -72,7 +72,9 @@ class Task:
         base = env.unwrapped
         self.robot = base.scene["robot"]
         self.joint = self.robot.joint_names.index("torso_joint")
-        self.audio = G1Audio(base, args.field, args.device_ir, slots=1)
+        self.audio = G1Audio(
+            base, args.field, args.device_ir, slots=1, calibration=args.calibration
+        )
         self.control = torch.zeros(env.action_space.shape, device=base.device)
         self.n = base.num_envs
         self.device = base.device
@@ -194,6 +196,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--field", default="runs/hoa/field.npz")
     p.add_argument("--device-ir", default="runs/g1-device.npz")
+    p.add_argument("--calibration", type=Path)
     p.add_argument("--usd", type=Path, default=Path("runs/g1/robot.usd"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--seed", type=int, default=42)
