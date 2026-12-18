@@ -74,7 +74,7 @@ def triangles(vertices, counts, indices, holes):
     return np.asarray(out, dtype=int), np.asarray(ids, dtype=int)
 
 
-def load_usd(path, limit=3000, mapping=None):
+def load_usd(path, limit=3000, mapping=None, use_paths=False):
     import trimesh
     from pxr import Usd, UsdGeom, UsdShade
 
@@ -92,6 +92,8 @@ def load_usd(path, limit=3000, mapping=None):
             return explicit
         bound, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
         label = bound.GetPrim().GetName() if bound else ""
+        if use_paths and label:
+            return label
         return preset(label + " " + str(prim.GetPath()), mapping)
 
     skipped = set()
@@ -107,7 +109,11 @@ def load_usd(path, limit=3000, mapping=None):
         if obj.ComputeVisibility() == "invisible" or obj.ComputePurpose() == "guide":
             continue
         matrix = np.array(cache.GetLocalToWorldTransform(prim))
-        name = prim.GetAttribute("auralis:name").Get() or str(prim.GetPath())
+        name = (
+            str(prim.GetPath())
+            if use_paths
+            else prim.GetAttribute("auralis:name").Get() or str(prim.GetPath())
+        )
         mat = material(prim)
         reverse = False
         if prim.IsA(UsdGeom.Sphere):

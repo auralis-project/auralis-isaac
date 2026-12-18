@@ -1,0 +1,8 @@
+<robot name="spherical_head">
+  <link name="head">
+    <visual>
+      <geometry><sphere radius="0.0875"/></geometry>
+      <material name="rigid"/>
+    </visual>
+  </link>
+</robot>

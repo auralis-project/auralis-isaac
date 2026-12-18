@@ -12,7 +12,8 @@ dependencies = ["numpy>=1.24", "torch>=2.2"]
 usd = ["usd-core"]
 scenes = ["usd-core", "trimesh>=4.5", "manifold3d>=3", "fast-simplification", "mapbox-earcut", "shapely>=2", "scipy>=1.10"]
 bake = ["scipy>=1.10"]
-test = ["pytest", "usd-core", "ruff", "gymnasium", "scipy"]
+validation = ["h5py>=3.8", "scipy>=1.10"]
+test = ["pytest", "usd-core", "ruff", "gymnasium", "scipy", "trimesh>=4.5"]
 
 [tool.ruff]
 line-length = 100
