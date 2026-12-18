@@ -1,6 +1,8 @@
 """Bake second-order ACN/SN3D fields on regular source and receiver grids."""
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -17,11 +19,29 @@ def grid(axes):
     return np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
 
 
-def bake(directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS):
+def fingerprint(scene):
+    if scene is None:
+        return "shoebox"
+    key = hashlib.sha256(json.dumps(scene.metadata, sort_keys=True).encode())
+    for p in scene.parts:
+        key.update(p.material.encode())
+        key.update(p.vertices.round(6).tobytes())
+        if p.faces is not None:
+            key.update(p.faces.tobytes())
+    return key.hexdigest()
+
+
+def bake(directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS, scene=None):
     import auralis as au
 
     directory.mkdir(parents=True, exist_ok=True)
-    room = au.Room.shoebox((6, 6, 3), materials=MATERIALS)
+    if not 0 <= rank < workers:
+        raise ValueError("Invalid worker index")
+    if scene is not None:
+        room = scene.room()
+        sources, receivers = scene.metadata["sources"], scene.metadata["receivers"]
+    else:
+        room = au.Room.shoebox((6, 6, 3), materials=MATERIALS)
     mics = [au.Receiver(p, name=f"m{j}") for j, p in enumerate(grid(receivers))]
     for i, xyz in enumerate(grid(sources)):
         if i % workers != rank:
@@ -61,14 +81,20 @@ def bake(directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS):
             version=au.__version__,
             transition=pair.transition_hz,
             engine=pair.engine_used,
+            geometry=fingerprint(scene),
         )
 
 
-def merge(directory, sources=SOURCES, receivers=RECEIVERS):
+def merge(directory, sources=SOURCES, receivers=RECEIVERS, scene=None):
+    if scene is not None:
+        sources, receivers = scene.metadata["sources"], scene.metadata["receivers"]
+    identity = fingerprint(scene)
     fields = []
     metadata = set()
     for i, xyz in enumerate(grid(sources)):
         with np.load(directory / f"source{i}.npz") as part:
+            if str(part.get("geometry", "shoebox")) != identity:
+                raise ValueError("Incompatible acoustic scenes")
             np.testing.assert_array_equal(xyz, part["source"])
             np.testing.assert_array_equal(grid(receivers), part["receivers"])
             metadata.add((str(part["version"]), float(part["transition"]), str(part["engine"])))
@@ -83,10 +109,12 @@ def merge(directory, sources=SOURCES, receivers=RECEIVERS):
         version=version,
         transition=transition,
         engine=engine,
-        dims=[6, 6, 3],
+        dims=scene.metadata["size"] if scene else [6, 6, 3],
+        geometry=identity,
+        scene=json.dumps(scene.metadata if scene else {}),
         sources=grid(sources),
         receivers=grid(receivers),
-        **MATERIALS,
+        **({} if scene else MATERIALS),
     )
 
 
@@ -96,8 +124,16 @@ if __name__ == "__main__":
     p.add_argument("--merge", action="store_true")
     p.add_argument("--rank", type=int, default=0)
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--scene", type=Path)
     args = p.parse_args()
+    scene = None
+    if args.scene:
+        from .usd import load_usd
+
+        scene = load_usd(args.scene, limit=0)
+        if not {"sources", "receivers", "size"} <= scene.metadata.keys():
+            p.error("Supply a USD with Cartesian source and receiver grids")
     if args.merge:
-        merge(args.directory)
+        merge(args.directory, scene=scene)
     else:
-        bake(args.directory, args.rank, args.workers)
+        bake(args.directory, args.rank, args.workers, scene=scene)

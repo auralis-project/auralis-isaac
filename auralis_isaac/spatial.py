@@ -1,5 +1,6 @@
 """Moving source and receiver convolution with second-order Auralis room and device fields."""
 
+import json
 import math
 
 import numpy as np
@@ -92,6 +93,7 @@ class SpatialSensor:
 
         with np.load(field) as f, np.load(device_ir) as d:
             self.fs = int(f["fs"])
+            self.scene = json.loads(str(f.get("scene", "{}")))
             if self.fs != int(d["fs"]):
                 raise ValueError("Mismatched sampling rates")
             src, rcv = f["sources"], f["receivers"]
