@@ -70,7 +70,7 @@ class G1Audio:
         )
         self.motors = JointMotors(self.sensor, motor_gain)
         self.mount = self.sensor.mount if mount is None else self.sensor.history.new_tensor(mount)
-        self.origin = self.mount.new_tensor([3.5, 3.0, 0.0])
+        self.origin = self.mount.new_tensor(self.sensor.scene.get("robot", [3.5, 3.0, 0.0]))
 
     def reset(self, ids=slice(None)):
         self.sensor.reset(ids)
@@ -119,11 +119,17 @@ def trial(env, args):
     action = torch.zeros(env.action_space.shape, device=base.device)
     dry = action.new_empty(args.num_envs, 2, round(16000 * base.step_dt))
     sources = dry.new_tensor([[1.25, 2.4, 1.3], [1.8, 3.8, 1.65]]).repeat(args.num_envs, 1, 1)
+    if args.apartment:
+        sources[:] = dry.new_tensor(args.emitter)
+        sources[:, 1, 1] += 0.1
+    centre_x = sources[:, 0, 0].clone()
 
     offset = torch.arange(dry.size(-1), device=base.device)
 
     def signal(clock, block):
-        sources[:, 0, 0] = 1.25 + 0.2 * torch.sin(2 * math.pi * clock / 16000)
+        sources[:, 0, 0] = centre_x + (0.1 if args.apartment else 0.2) * torch.sin(
+            2 * math.pi * clock / 16000
+        )
         t = (clock[:, None] + offset) / 16000
         # A sweeping beacon moves independently of a quieter stationary broadband source.
         dry[:, 0] = torch.sin(2 * math.pi * 740 * t + 90 * torch.sin(2 * math.pi * 3 * t))
@@ -199,7 +205,45 @@ def trial(env, args):
     )
 
 
+def configure_apartment(cfg, args, directory):
+    import numpy as np
+    from isaaclab.assets import AssetBaseCfg
+    from isaaclab.sim import UsdFileCfg
+
+    from .field import fingerprint
+    from .usd import load_usd
+
+    scene = load_usd(args.apartment)
+    with np.load(args.field) as field:
+        if scene.metadata.get("kind") != "apartment" or fingerprint(scene) != str(
+            field["geometry"]
+        ):
+            raise ValueError("The apartment and baked acoustic field must match")
+    args.emitter = scene.metadata["source"]
+    start = scene.metadata["robot"]
+    # The velocity task already supplies the ground plane.
+    scene.parts = [p for p in scene.parts if p.name != "shell_floor"]
+    collision = Path(directory) / "collisions.usdc"
+    scene.save(collision)
+    cfg.sim.physics.solver_cfg.nconmax = 48
+    cfg.sim.physics.solver_cfg.njmax = 192
+    cfg.events.reset_base.params["pose_range"] = {"yaw": (-math.pi, math.pi)}
+    cfg.scene.env_spacing = max(scene.metadata["size"]) * 2 + 1
+    cfg.scene.apartment = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/Apartment",
+        spawn=UsdFileCfg(usd_path=str(collision)),
+        init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(-x for x in start)),
+    )
+
+
 def main():
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as directory:
+        run(directory)
+
+
+def run(directory):
     import warp as wp
 
     wp.config.enable_backward = False
@@ -217,6 +261,7 @@ def main():
     p.add_argument("--passive", action="store_true", help="Disable ankle corrections")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--usd")
+    p.add_argument("--apartment", type=Path)
     p.add_argument(
         "--random-velocity",
         action="store_true",
@@ -237,6 +282,8 @@ def main():
         cfg.events.reset_base.params["velocity_range"] = {}
     if args.usd:
         cfg.scene.robot.spawn.usd_path = str(Path(args.usd).resolve(strict=True))
+    if args.apartment:
+        configure_apartment(cfg, args, directory)
     if args.sync:
         torch.distributed.init_process_group(
             "gloo",
