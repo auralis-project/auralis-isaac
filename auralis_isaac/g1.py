@@ -12,23 +12,24 @@ from .spatial import SpatialSensor, harmonics, rotation
 
 
 class JointMotors:
-    """Synthetic gear harmonics and direct propagation from moving knee links."""
+    """Synthetic gear harmonics and direct propagation from moving links."""
 
-    def __init__(self, sensor, gain):
+    def __init__(self, sensor, gain, count=2):
         self.fs = sensor.fs
         self.block = sensor.block
         self.gain = gain
         self.direct = sensor.direct
-        self.phase = sensor.history.new_zeros(len(sensor.history), 2)
+        self.phase = sensor.history.new_zeros(len(sensor.history), count)
         self.speed = torch.zeros_like(self.phase)
         self.t = torch.arange(self.block, device=self.phase.device) / self.fs
-        self.n = self.block + 256
-        self.history = self.phase.new_zeros(len(self.phase), 2, 256)
+        self.memory = sensor.taps + round(self.fs * 3 / 344) + 8
+        self.n = self.block + self.memory
+        self.history = self.phase.new_zeros(len(self.phase), count, self.memory)
         self.omega = (
             -2j * math.pi * self.fs / 344 * torch.fft.rfftfreq(self.n, device=self.phase.device)
         )
         self.decoder = torch.fft.rfft(
-            torch.fft.irfft(sensor.decoder, n=sensor.n)[..., :128], n=self.n
+            torch.fft.irfft(sensor.decoder, n=sensor.n)[..., : sensor.taps], n=self.n
         )
 
     def reset(self, ids):
@@ -47,7 +48,7 @@ class JointMotors:
         self.speed.copy_(speed)
         signal = (torch.sin(phase) + 0.25 * torch.sin(2 * phase)) * speed_block * self.gain
         window = torch.cat((self.history, signal), -1)
-        self.history.copy_(window[..., -256:])
+        self.history.copy_(window[..., -self.memory :])
         d = relative.norm(dim=-1, keepdim=True).clamp_min(0.1)
         x = torch.fft.rfft(window) * torch.exp(self.omega * d) / d
         if self.direct is not None:
@@ -67,14 +68,14 @@ class MicrophoneFIR:
             if int(data["fs"]) != sensor.fs:
                 raise ValueError("Calibration and renderer sampling rates differ")
             fir = sensor.history.new_tensor(data["fir"])
-        if fir.ndim != 2 or fir.size(0) != 4 or fir.size(1) < 1:
-            raise ValueError("Expected FIR taps [4, samples]")
+        if fir.ndim != 2 or fir.size(0) != sensor.channels or fir.size(1) < 1:
+            raise ValueError("Expected FIR taps [channels, samples]")
         if not fir.isfinite().all() or not fir.abs().amax(1).gt(0).all():
             raise ValueError("Invalid microphone FIR")
         self.block = sensor.block
         self.n = self.block + fir.size(1) - 1
         self.response = torch.fft.rfft(fir, n=self.n)
-        self.history = fir.new_zeros(len(sensor.history), 4, fir.size(1) - 1)
+        self.history = fir.new_zeros(len(sensor.history), sensor.channels, fir.size(1) - 1)
 
     def reset(self, ids):
         self.history[ids] = 0
@@ -86,37 +87,51 @@ class MicrophoneFIR:
         return y[..., -self.block :]
 
 
-class G1Audio:
-    """Attach the array to head_link. Inputs are in each acoustic room's local frame."""
+class RobotAudio:
+    """Attach the array to one moving link. Inputs are in each acoustic room's local frame."""
 
     def __init__(
-        self, env, field, device_ir, slots=2, motor_gain=0.003, mount=None, calibration=None
+        self,
+        env,
+        field,
+        device_ir,
+        slots=2,
+        motor_gain=0.003,
+        mount=None,
+        calibration=None,
+        *,
+        link,
+        emitters=(),
+        asset="robot",
     ):
         self.scene = env.scene
-        robot = self.scene["robot"]
-        self.head = robot.body_names.index("head_link")
-        self.knees = [robot.body_names.index(f"{side}_knee_link") for side in ("left", "right")]
-        self.joints = [robot.joint_names.index(f"{side}_knee_joint") for side in ("left", "right")]
-        samples = 16000 * env.step_dt
+        self.asset = asset
+        robot = self.scene[self.asset]
+        self.head = robot.body_names.index(link)
+        self.links = [robot.body_names.index(body) for body, joint in emitters]
+        self.joints = [robot.joint_names.index(joint) for body, joint in emitters]
+        with np.load(device_ir) as data:
+            samples = int(data["fs"]) * env.step_dt
         if abs(samples - round(samples)) > 1e-5:
             raise ValueError("Control step must contain an integer number of samples")
         self.sensor = SpatialSensor(
             field, device_ir, env.num_envs, slots, round(samples), env.device
         )
-        self.motors = JointMotors(self.sensor, motor_gain)
+        self.motors = JointMotors(self.sensor, motor_gain, len(emitters)) if emitters else None
         self.mics = MicrophoneFIR(calibration, self.sensor) if calibration else None
         self.mount = self.sensor.mount if mount is None else self.sensor.history.new_tensor(mount)
         self.origin = self.mount.new_tensor(self.sensor.scene.get("robot", [3.5, 3.0, 0.0]))
 
     def reset(self, ids=slice(None)):
         self.sensor.reset(ids)
-        self.motors.reset(ids)
+        if self.motors is not None:
+            self.motors.reset(ids)
         if self.mics is not None:
             self.mics.reset(ids)
 
     @torch.no_grad()
     def observe(self, sources, dry):
-        data = self.scene["robot"].data
+        data = self.scene[self.asset].data
         xyz = data.body_link_pos_w.torch
         q = data.body_link_quat_w.torch[:, self.head]
         rot = rotation(q)
@@ -124,10 +139,22 @@ class G1Audio:
         pos = center - self.scene.env_origins + self.origin
         self.mic_positions = pos[:, None] + self.sensor.offsets @ rot.transpose(1, 2)
         audio = self.sensor.render(pos, q, sources, dry)
-        relative = (xyz[:, self.knees] - center[:, None]) @ rot
+        if self.motors is None:
+            return self.mics(audio) if self.mics is not None else audio
+        relative = (xyz[:, self.links] - center[:, None]) @ rot
         self.motor_audio = self.motors.render(data.joint_vel.torch[:, self.joints], relative)
         mixed = audio + self.motor_audio
         return self.mics(mixed) if self.mics is not None else mixed
+
+
+class G1Audio(RobotAudio):
+    def __init__(self, env, field, device_ir, *args, **kwargs):
+        emitters = [(f"{side}_knee_link", f"{side}_knee_joint") for side in ("left", "right")]
+        super().__init__(
+            env, field, device_ir, *args, link="head_link", emitters=emitters, **kwargs
+        )
+        if self.sensor.channels != 4:
+            raise ValueError("G1 policy requires four microphones")
 
 
 def balance(robot, action):

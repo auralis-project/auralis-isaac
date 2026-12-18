@@ -1,4 +1,4 @@
-"""Measure four reciprocal microphone patterns on a simplified head and torso in Auralis."""
+"""Measure reciprocal microphone responses using Auralis."""
 
 import argparse
 
@@ -50,7 +50,6 @@ def g1_shells(path, mount, support_count=96):
 def bake(path, g1=None, dense=False, workers=1):
     import auralis as au
     from auralis.engine.rendering.ambidecode import virtual_layout
-    from auralis.engine.rendering.ir_synthesis import sh_sn3d
 
     mount = np.array([0.0, 0.0, 0.409])
     if g1:
@@ -65,13 +64,45 @@ def bake(path, g1=None, dense=False, workers=1):
         ["shell"],
         {"shell": au.Material(0.05, scattering=0.05)},
     )
-    directions = virtual_layout(512 if dense else 24)
-    probes = np.vstack((directions, -virtual_layout(64))) if dense else directions
-    receivers = [au.Receiver(p, name=f"r{i}") for i, p in enumerate(probes)]
+    measure(
+        path,
+        room,
+        MICS,
+        mount,
+        "g1_minimal" if g1 else "ellipsoids",
+        512 if dense else 24,
+        64 if dense else 0,
+        workers,
+        direct=dense,
+    )
+
+
+def measure(
+    path,
+    room,
+    offsets,
+    mount,
+    geometry,
+    count,
+    holdout,
+    workers,
+    direct=True,
+    radius=1.0,
+    transition=1700,
+    reference_z=0.4,
+    fs=FS,
+):
+    import auralis as au
+    from auralis.engine.rendering.ambidecode import virtual_layout
+    from auralis.engine.rendering.ir_synthesis import sh_sn3d
+
+    directions = virtual_layout(count)
+    probes = np.vstack((directions, -virtual_layout(holdout))) if holdout else directions
+    receivers = [au.Receiver(radius * p, name=f"r{i}") for i, p in enumerate(probes)]
     # An additional outward-facing path measures the free-field arrival and level.
-    sources = [au.Source(p, name=f"mic{i}") for i, p in enumerate(MICS)]
-    reference = au.Source([0, 0, 0.4], name="ref")
-    receivers.append(au.Receiver([0, 0, 1.4], name="free"))
+    sources = [au.Source(p, name=f"mic{i}") for i, p in enumerate(offsets)]
+    reference = au.Source([0, 0, reference_z], name="ref")
+    receivers.append(au.Receiver([0, 0, reference_z + radius], name="free"))
     pairs = [(s.name, r.name) for s in sources for r in receivers[:-1]] + [("ref", "free")]
     sim = au.Simulation(
         room,
@@ -80,12 +111,12 @@ def bake(path, g1=None, dense=False, workers=1):
         pairs=pairs,
         open_scene=True,
         mode="advanced",
-        transition_hz=1700,
+        transition_hz=transition,
         ir_length=0.035,
         ambisonic_order=1,
         engine={
             "engine": "gpu",
-            "fdtd_fcross_max": 1700,
+            "fdtd_fcross_max": transition,
             "n_rays": 6000,
             "ism_order": 1,
             "output_layout": "stereo",
@@ -103,40 +134,49 @@ def bake(path, g1=None, dense=False, workers=1):
         pair = result[s, r]
         if not pair.transition_hz:
             raise RuntimeError("Device measurement requires FDTD")
-        return resample_poly(pair.omni, FS, pair.fs)
+        return resample_poly(pair.omni, fs, pair.fs)
 
     ref = signal("ref", "free")
     peak = np.abs(ref).argmax()
     # Gate before the first torso/head echo in the reference measurement.
     gate = ref[peak - 12 : peak + 13]
+    latency = max(16, int(np.ceil(np.linalg.norm(offsets, axis=1).max() * fs / 344)) + 8)
+    taps = latency + round(0.007 * fs)
+    if peak < latency:
+        raise ValueError("Increase probe radius for this array aperture")
     ir = np.array(
-        [[signal(s.name, r.name)[peak - 16 : peak + 112] for r in receivers[:-1]] for s in sources]
+        [
+            [signal(s.name, r.name)[peak - latency : peak - latency + taps] for r in receivers[:-1]]
+            for s in sources
+        ]
     )
     # Regularized deconvolution preserves the propagation differences between microphones.
-    ref_fft = np.fft.rfft(gate, 256) * np.exp(2j * np.pi * np.fft.rfftfreq(256) * 12)
+    n = 2 * taps
+    ref_fft = np.fft.rfft(gate, n) * np.exp(2j * np.pi * np.fft.rfftfreq(n) * 12)
     inverse = ref_fft.conj() / (abs(ref_fft) ** 2 + 0.002 * abs(ref_fft).max() ** 2)
-    response = np.fft.irfft(np.fft.rfft(ir, 256) * inverse)[..., :128]
+    response = np.fft.irfft(np.fft.rfft(ir, n) * inverse)[..., :taps]
     if not np.isfinite(response).all() or not (np.abs(response).max(-1) > 0).all():
         raise ValueError("Invalid device response")
     extra = {}
-    if dense:
+    if holdout:
         extra = {
-            "direct_lookup": True,
-            "test_directions": probes[512:],
-            "test_response": response[:, 512:].astype("f"),
+            "test_directions": probes[count:],
+            "test_response": response[:, count:].astype("f"),
         }
-        response = response[:, :512]
+        response = response[:, :count]
     decoder = np.einsum("kd,mdt->mkt", np.linalg.pinv(sh_sn3d(directions, 2)), response)
     np.savez(
         path,
         decoder=decoder.astype("f"),
         response=response.astype("f"),
         directions=directions,
-        offsets=MICS,
+        direct_lookup=direct,
+        radius=radius,
+        offsets=offsets,
         mount=mount,
-        geometry="g1_minimal" if g1 else "ellipsoids",
-        fs=FS,
-        latency=16,
+        geometry=geometry,
+        fs=fs,
+        latency=latency,
         transition=result["ref", "free"].transition_hz,
         **extra,
     )

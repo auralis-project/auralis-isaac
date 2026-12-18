@@ -4,23 +4,27 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from .g1 import G1Audio
+from .g1 import G1Audio, RobotAudio
 
 
-class AcousticG1(gym.Wrapper):
+class AcousticEnv(gym.Wrapper):
     """Add microphone blocks to observations with Isaac Lab same-step auto-reset.
 
     The signal callback receives the per-environment sample clock and block size.
     It returns room-space positions [N,S,3] and dry samples [N,S,T].
     """
 
+    sensor_type = RobotAudio
+
     def __init__(self, env, field, device_ir, signal, **options):
         super().__init__(env)
         base = env.unwrapped
-        self.audio = G1Audio(base, field, device_ir, **options)
+        self.audio = self.sensor_type(base, field, device_ir, **options)
         self.signal = signal
         self.clock = torch.zeros(base.num_envs, dtype=torch.long, device=base.device)
-        space = gym.spaces.Box(-np.inf, np.inf, (4, self.audio.sensor.block), np.float32)
+        space = gym.spaces.Box(
+            -np.inf, np.inf, (self.audio.sensor.channels, self.audio.sensor.block), np.float32
+        )
         self.single_observation_space = gym.spaces.Dict(
             {**base.single_observation_space.spaces, "microphones": space}
         )
@@ -47,3 +51,7 @@ class AcousticG1(gym.Wrapper):
         self.audio.reset(done)
         self.clock.masked_fill_(done, 0)
         return self._observe(obs), reward, terminated, truncated, info
+
+
+class AcousticG1(AcousticEnv):
+    sensor_type = G1Audio

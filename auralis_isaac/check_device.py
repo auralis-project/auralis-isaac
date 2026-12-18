@@ -1,4 +1,4 @@
-"""Compare four-channel device filters on reserved Auralis probes."""
+"""Compare multichannel device filters on reserved Auralis probes."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ from .spatial import DirectionalIR, harmonics
 
 def errors(pred, target):
     def delays(ir):
-        i, j = torch.triu_indices(4, 4, 1)
+        i, j = torch.triu_indices(ir.size(1), ir.size(1), 1)
         peaks = ir.abs().argmax(-1)
         return peaks[:, i] - peaks[:, j]
 
@@ -20,7 +20,9 @@ def errors(pred, target):
 
     return {
         "relative_l2": float((pred - target).norm() / target.norm()),
-        "peak_delay_mae_samples": float((delays(pred) - delays(target)).abs().float().mean()),
+        "peak_delay_mae_samples": float((delays(pred) - delays(target)).abs().float().mean())
+        if pred.size(1) > 1
+        else None,
         "magnitude_mae_db": float((spectrum(pred) - spectrum(target)).abs().mean()),
     }
 

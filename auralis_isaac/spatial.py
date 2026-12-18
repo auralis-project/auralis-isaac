@@ -87,10 +87,11 @@ class DirectionalIR:
     def __init__(self, directions, responses):
         if (
             responses.ndim != 3
-            or responses.shape[:2] != (4, len(directions))
+            or responses.shape[1] != len(directions)
+            or responses.shape[0] < 1
             or len(directions) < 6
         ):
-            raise ValueError("Expected four microphone responses per direction")
+            raise ValueError("Invalid directional microphone responses")
         self.directions = directions
         self.responses = responses.transpose(0, 1).contiguous()
 
@@ -104,7 +105,7 @@ class DirectionalIR:
 
 
 class SpatialSensor:
-    """Stateful four-channel overlap-save renderer. Keep source slots stable across calls."""
+    """Stateful multichannel overlap-save renderer. Keep source slots stable across calls."""
 
     def __init__(self, field, device_ir, count, slots=2, block=320, device="cpu", chunk=1024):
         if min(count, slots, block, chunk) < 1:
@@ -131,8 +132,16 @@ class SpatialSensor:
                 if bool(d.get("direct_lookup", False))
                 else None
             )
-        if h.shape[:3] != (len(src), len(rcv), 9) or decoder.shape[:2] != (4, 9):
-            raise ValueError("Expected order two, four microphones")
+        if h.shape[:3] != (len(src), len(rcv), 9) or decoder.ndim != 3 or decoder.shape[1] != 9:
+            raise ValueError("Expected order two")
+        self.channels, self.taps = decoder.size(0), decoder.size(-1)
+        if self.channels < 1 or self.offsets.shape != (self.channels, 3):
+            raise ValueError("Invalid microphone offsets")
+        if self.direct is not None and self.direct.responses.shape[1:] != (
+            self.channels,
+            self.taps,
+        ):
+            raise ValueError("Mismatched device responses")
         self.block, self.chunk = block, chunk
         # A small full-rank set suffices for rotating the order-two room field.
         self.rotation_dirs = self.directions[:: max(1, len(self.directions) // 32)]
@@ -164,7 +173,7 @@ class SpatialSensor:
         self.table = torch.view_as_real(aligned).reshape(len(src) * len(rcv), -1)
         self.decoder = torch.fft.rfft(decoder, n=self.n)
         self.history = h.new_zeros(count, slots, self.n - block)
-        self.old = aligned.new_zeros(count, slots, 4, len(self.omega))
+        self.old = aligned.new_zeros(count, slots, self.channels, len(self.omega))
         self.valid = torch.zeros(count, device=device, dtype=torch.bool)
         self.outside = torch.zeros(count, slots, device=device, dtype=torch.bool)
         self.fade = torch.linspace(0, 1, block, device=device)
