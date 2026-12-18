@@ -21,7 +21,7 @@ def shell(v):
     return v, faces
 
 
-def g1_shells(path, mount):
+def g1_shells(path, mount, support_count=96):
     """Reduce the fixed G1 visual meshes to two outward-facing convex shells."""
     from auralis.engine.rendering.ambidecode import virtual_layout
     from pxr import Usd, UsdGeom
@@ -43,18 +43,18 @@ def g1_shells(path, mount):
             if link == "head"
             else points[points[:, 2] < (0.313 - mount[2])]
         )
-        support = (points @ virtual_layout(96).T).argmax(0)
+        support = (points @ virtual_layout(support_count).T).argmax(0)
         yield shell(points[np.unique(support)])
 
 
-def bake(path, g1=None):
+def bake(path, g1=None, dense=False, workers=1):
     import auralis as au
     from auralis.engine.rendering.ambidecode import virtual_layout
     from auralis.engine.rendering.ir_synthesis import sh_sn3d
 
     mount = np.array([0.0, 0.0, 0.409])
     if g1:
-        (v, f), (w, g) = g1_shells(g1, mount)
+        (v, f), (w, g) = g1_shells(g1, mount, 384 if dense else 96)
     else:
         v, f = shell(virtual_layout(48) * [0.083, 0.076, 0.103])
         w, g = shell(virtual_layout(48) * [0.11, 0.185, 0.22] + [0, 0, -0.345])
@@ -65,8 +65,9 @@ def bake(path, g1=None):
         ["shell"],
         {"shell": au.Material(0.05, scattering=0.05)},
     )
-    directions = virtual_layout(24)
-    receivers = [au.Receiver(p, name=f"r{i}") for i, p in enumerate(directions)]
+    directions = virtual_layout(512 if dense else 24)
+    probes = np.vstack((directions, -virtual_layout(64))) if dense else directions
+    receivers = [au.Receiver(p, name=f"r{i}") for i, p in enumerate(probes)]
     # An additional outward-facing path measures the free-field arrival and level.
     sources = [au.Source(p, name=f"mic{i}") for i, p in enumerate(MICS)]
     reference = au.Source([0, 0, 0.4], name="ref")
@@ -91,7 +92,12 @@ def bake(path, g1=None):
             "fdtd_conformal_aniso": False,
         },
     )
-    result = sim.run(progress=False)
+
+    def progress(frac, stage):
+        if " done (" in stage and round(frac * len(pairs)) % 32 == 0:
+            print(stage, flush=True)
+
+    result = sim.run(progress=progress, pair_workers=workers)
 
     def signal(s, r):
         pair = result[s, r]
@@ -112,6 +118,14 @@ def bake(path, g1=None):
     response = np.fft.irfft(np.fft.rfft(ir, 256) * inverse)[..., :128]
     if not np.isfinite(response).all() or not (np.abs(response).max(-1) > 0).all():
         raise ValueError("Invalid device response")
+    extra = {}
+    if dense:
+        extra = {
+            "direct_lookup": True,
+            "test_directions": probes[512:],
+            "test_response": response[:, 512:].astype("f"),
+        }
+        response = response[:, :512]
     decoder = np.einsum("kd,mdt->mkt", np.linalg.pinv(sh_sn3d(directions, 2)), response)
     np.savez(
         path,
@@ -124,6 +138,7 @@ def bake(path, g1=None):
         fs=FS,
         latency=16,
         transition=result["ref", "free"].transition_hz,
+        **extra,
     )
     print(path, decoder.shape, peak, abs(response).max())
 
@@ -132,4 +147,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("path")
     p.add_argument("--g1")
+    p.add_argument("--workers", type=int, default=1, help="Auralis pair workers")
+    p.add_argument("--dense", action="store_true", help="512 directions plus 64 validation probes")
     bake(**vars(p.parse_args()))

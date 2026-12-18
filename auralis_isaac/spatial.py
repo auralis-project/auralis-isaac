@@ -81,6 +81,28 @@ class Grid:
         return ids, weights, outside, self.lo + p * self.step
 
 
+class DirectionalIR:
+    """Interpolate short device responses in head coordinates on the unit sphere."""
+
+    def __init__(self, directions, responses):
+        if (
+            responses.ndim != 3
+            or responses.shape[:2] != (4, len(directions))
+            or len(directions) < 6
+        ):
+            raise ValueError("Expected four microphone responses per direction")
+        self.directions = directions
+        self.responses = responses.transpose(0, 1).contiguous()
+
+    def __call__(self, local):
+        # Taper to zero at the sixth neighbour so changes of support are continuous.
+        score, ids = (F.normalize(local, dim=-1) @ self.directions.T).topk(6)
+        dist = (1 - score).clamp_min(1e-7)
+        weights = (1 / dist[..., :-1] - 1 / dist[..., -1:]).clamp_min(0)
+        weights = F.normalize(weights + 1e-10, p=1, dim=-1)
+        return (self.responses[ids[..., :-1]] * weights[..., None, None]).sum(-3)
+
+
 class SpatialSensor:
     """Stateful four-channel overlap-save renderer. Keep source slots stable across calls."""
 
@@ -104,10 +126,17 @@ class SpatialSensor:
             self.mount = tensor(d.get("mount", [0.0, 0.0, 0.409]))
             self.latency = int(d["latency"])
             self.directions = tensor(d["directions"])
+            self.direct = (
+                DirectionalIR(self.directions, tensor(d["response"]))
+                if bool(d.get("direct_lookup", False))
+                else None
+            )
         if h.shape[:3] != (len(src), len(rcv), 9) or decoder.shape[:2] != (4, 9):
             raise ValueError("Expected order two, four microphones")
         self.block, self.chunk = block, chunk
-        self.projection = torch.linalg.pinv(harmonics(self.directions))
+        # A small full-rank set suffices for rotating the order-two room field.
+        self.rotation_dirs = self.directions[:: max(1, len(self.directions) // 32)]
+        self.projection = torch.linalg.pinv(harmonics(self.rotation_dirs))
         distance = torch.cdist(tensor(src), tensor(rcv))
         # Remove travel time before interpolation to keep the direct wavefront coherent.
         self.n = (
@@ -118,6 +147,17 @@ class SpatialSensor:
             * 256
         )
         self.omega = -2 * math.pi * self.fs / 344 * torch.fft.rfftfreq(self.n, device=device)
+        if self.direct is not None:
+            # Extract the measured wavefront before grid interpolation. Subtract
+            # only its plane-wave component, retaining the remaining room field.
+            delta = tensor(src)[:, None] - tensor(rcv)
+            time = torch.arange(h.size(-1), device=device)
+            offset = time - distance[..., None] * self.fs / 344
+            gate = ((10 - offset.abs()) / 6).clamp(0, 1)
+            early = gate * h[:, :, 0]
+            basis = harmonics(F.normalize(delta, dim=-1))
+            residual = h - basis[..., None] * early[:, :, None]
+            h = torch.cat((residual, early[:, :, None]), 2)
         aligned = torch.fft.rfft(h, n=self.n) * torch.exp(
             -1j * distance[..., None, None] * self.omega
         )
@@ -141,13 +181,18 @@ class SpatialSensor:
         points = torch.cat((sources, pos[:, None].expand_as(sources)), -1).flatten(0, 1)
         ids, w, outside, p = self.grid.locate(points)
         mixed = F.embedding_bag(ids, self.table, mode="sum", per_sample_weights=w)
-        hoa = torch.view_as_complex(mixed.view(n, m, 9, -1, 2))
+        channels = 10 if self.direct is not None else 9
+        field = torch.view_as_complex(mixed.view(n, m, channels, -1, 2))
+        hoa = field[:, :, :9]
         delay = (p[:, :3] - p[:, 3:]).norm(dim=-1).view(n, m, 1, 1)
-        # Fit the rotation in SH space using the same directions as the device bake.
-        local = self.directions @ rotation(q)
+        head = rotation(q)
+        local = self.rotation_dirs @ head
         rot = (self.projection @ harmonics(local)).transpose(-1, -2)
         local_hoa = torch.matmul(rot[:, None].to(hoa.dtype), hoa)
         response = torch.stack([(local_hoa * channel).sum(2) for channel in self.decoder], 2)
+        if self.direct is not None:
+            bearing = (p[:, :3] - p[:, 3:]).view(n, m, 3) @ head
+            response += field[:, :, 9:] * torch.fft.rfft(self.direct(bearing), n=self.n)
         return response * torch.exp(1j * delay * self.omega), outside.view(n, m)
 
     @torch.no_grad()
