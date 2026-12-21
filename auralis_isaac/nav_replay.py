@@ -66,6 +66,10 @@ def replay(run):
             if "advice" in data:
                 advice = data["advice"][:count, i].numpy()
                 path = np.column_stack([path, advice[:, :72].argmax(1), advice[:, 72]])
+            if "confidence" in data:
+                path = np.column_stack([path, data["confidence"][:count, i, :2].numpy()])
+            if "strategy" in data:
+                path = np.column_stack([path, data["strategy"][:count, i].numpy()])
             target = int(data["goal"][i])
             noise = int(data["pair"][i].sum()) - target if homing else int(data["noise"][i])
             status = (
@@ -94,6 +98,8 @@ def replay(run):
         "homing": homing,
         "memory": config.get("memory", False),
         "active": config.get("active", False),
+        "generalize": config.get("generalize", False),
+        "explore": config.get("explore", False),
         "boxes": boxes,
         "runs": runs,
         "audio": {m: stereo(run / (m + ".wav")) for m in runs if (run / (m + ".wav")).exists()},

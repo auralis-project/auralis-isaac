@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auralis · Training history</title>
+<style>
+*{box-sizing:border-box}body{font:16px system-ui;color:#183735;background:#f4f6f1;margin:4vh auto;max-width:1060px;padding:0 20px}
+small{font:600 13px monospace;letter-spacing:.13em}h1{font-size:clamp(28px,5vw,46px);margin:8px 0 24px;letter-spacing:-.04em}
+nav,header,#values{display:flex;flex-wrap:wrap;gap:12px;align-items:center}header{justify-content:space-between}
+button,select{font:inherit;border:1px solid #c5d1ca;border-radius:8px;background:white;padding:10px;color:inherit;cursor:pointer}
+[aria-pressed=true]{background:#135c56;color:white}section{margin-top:20px;padding:20px;background:white;border-radius:14px}
+svg{display:block;width:100%;margin:12px auto;touch-action:pan-y}input{width:100%;accent-color:#14766c}
+output{font-variant-numeric:tabular-nums}p{line-height:1.55;color:#536965;font-size:14px}
+#values{min-height:42px;font-weight:600}h2{font-size:20px;margin:4px 0}
+</style>
+<small>AURALIS &nbsp; / &nbsp; ISAAC LAB</small><h1>Training history</h1>
+<nav></nav><section><header><h2 id="title"></h2><select aria-label="Metric"></select></header>
+<svg viewBox="0 0 960 380" aria-label="Metric by training step"></svg>
+<input type="range" aria-label="Training step" step="1"><output id="values"></output></section>
+<p id="note"></p>
+<script>
+const data=__CHARTS__,find=q=>document.querySelector(q);
+const chart=find('svg'),slider=find('input'),metric=find('select'),colors=['#06766d','#b14f12','#6249a1'];
+const format=n=>Number(n.toPrecision(5)).toString();
+let panels,points;
+for(const name of Object.keys(data).reverse()){
+ const b=document.createElement('button');b.textContent=name;find('nav').append(b);
+ b.onclick=()=>{
+  for(const other of find('nav').children)other.setAttribute('aria-pressed',String(other===b));
+  panels=data[name];metric.replaceChildren(...panels.map(([label],i)=>new Option(label,i)));
+  find('#note').textContent=({'06':'TensorBoard scalars from G1 walking training.','09':'Stationary validation on apartments 103 and 104.','10':'Each epoch records the loss on its last mini-batch.','11':'Kinematic training on 22 layouts. Orange shows a trailing 22-update mean. Validation uses greedy actions on three fixed layouts. Use the slider to inspect recorded values.'})[name.slice(0,2)];
+  metric.onchange();
+ };
+}
+metric.onchange=()=>{
+ const [label,unit,series]=panels[metric.value];
+ find('#title').textContent=label;
+ points=[...new Set(series.flatMap(line=>line[1]))].sort((a,b)=>a-b);
+ slider.min=0;slider.max=points.length-1;slider.value=slider.max;
+ const values=series.flatMap(line=>line[2]),lo=Math.min(...values),hi=Math.max(...values);
+ const x=t=>100+830*(t-points[0])/(points.at(-1)-points[0]||1),y=v=>332-300*(v-lo)/(hi-lo||1);
+ let html='';
+ for(let i=0;i<6;i++){
+  const t=points[Math.round((points.length-1)*i/5)],v=lo+(hi-lo)*i/5;
+  html+='<path stroke="#e1e9e7" d="M100 '+y(v)+'H930"/><text x="92" text-anchor="end" y="'+(y(v)+5)+'">'+format(v)+'</text>';
+  if(i===0||points.length>=6)html+='<text x="'+x(t)+'" y="363" text-anchor="middle">'+t+'</text>';
+ }
+ series.forEach(([label,ts,vs],i)=>{
+  html+='<polyline fill="none" stroke="'+colors[i]+'" opacity="'+(label==='Single layout'?.37:1)+'" stroke-width="2.6" points="'+ts.map((t,j)=>x(t)+','+y(vs[j])).join(' ')+'"/>';
+  if(ts.length<25)ts.forEach((t,j)=>html+='<circle r="4" fill="'+colors[i]+'" cx="'+x(t)+'" cy="'+y(vs[j])+'"/>');
+ });
+ chart.innerHTML=html+'<path id="cursor" stroke="#365251" stroke-dasharray="5 6"/>';
+ slider.oninput=()=>{
+  const t=points[slider.value];find('#cursor').setAttribute('d','M'+x(t)+' 20V335');
+  const box=find('#values');box.textContent=unit+' '+t;
+  series.forEach(([label,ts,vs],i)=>{
+   const j=ts.indexOf(t);if(j<0)return;
+   const span=document.createElement('span');span.style.color=colors[i];span.textContent=label+' · '+format(vs[j]);box.append(span);
+  });
+ };
+ chart.onpointermove=e=>{
+  const cursor=e.offsetX*960/chart.clientWidth;
+  slider.value=points.reduce((best,t,i)=>Math.abs(x(t)-cursor)<Math.abs(x(points[best])-cursor)?i:best,0);slider.oninput();
+ };
+ slider.oninput();
+};
+find('button').click();
+</script></html>

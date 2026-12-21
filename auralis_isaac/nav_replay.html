@@ -50,6 +50,7 @@ function draw(){
  const line=(pts,c,width)=>{ctx.beginPath();for(const p of pts)ctx.lineTo(p[0],p[1]);ctx.strokeStyle=c;ctx.lineWidth=width;ctx.stroke()};
  ctx.fillStyle='white';ctx.fillRect(0,0,w,h);ctx.strokeStyle='#203d42';ctx.lineWidth=.09;ctx.strokeRect(0,0,w,h);
  const t=+time.value,[x,y,angle,node]=path[t];
+ const extras=room.explore?5:room.generalize?4:room.active?2:0;
  get('visibility').textContent='';
  if(!room.memory||get('truth').checked){
  for(let [x,y,a,b,wall] of room.boxes){ctx.fillStyle=wall?'#203d42':'#d6ddd9';ctx.fillRect(x,y,a,b)}
@@ -63,7 +64,7 @@ function draw(){
  if(room.memory){
    ctx.fillStyle='#4599ca88';
    for(let j=2;j<=t;j++){
-    const r=path[j],end=r.length-(room.active?2:0);
+    const r=path[j],end=r.length-extras;
     for(let i=7;i<end;i++){
      if(r[i]>=60)continue;
      const a=r[2]+2*Math.PI*(i-7)/(end-7),d=.05*r[i];
@@ -72,9 +73,16 @@ function draw(){
    }
    if(t>=2){
     if(room.active){
-     const [bin,p]=path[t].slice(-2),a=angle+bin*Math.PI/36;
+     const [bin,p,gate,concentration,strategy]=path[t].slice(-extras);
+     const offset=strategy===2?12:strategy===3?-12:0;
+     const a=angle+(bin+offset)*Math.PI/36;
      get('visibility').textContent='Predicted direct path '+Math.round(p*100)+'% · Gold shows the learned direction. ';
-     line([[x,y],[x+.95*Math.cos(a),y+.95*Math.sin(a)]],'#bd8512',.065);
+     if(room.generalize)get('visibility').textContent='Direct path '+Math.round(p*100)+'% · Direction concentration '+Math.round(100*concentration)+'% · '+(gate?'Gold direction eligible. ':'Using spatial memory. ');
+     if(room.explore){
+      const label=['Spatial memory','Acoustic heading','Left detour','Right detour','Explore frontier'][strategy];
+      get('visibility').textContent='PPO · '+label+' · Direct path '+Math.round(p*100)+'% · Direction concentration '+Math.round(100*concentration)+'%. ';
+     }
+     if(room.explore?strategy>=1&&strategy<=3:!room.generalize||gate)line([[x,y],[x+.95*Math.cos(a),y+.95*Math.sin(a)]],'#bd8512',.065);
     }
     const [gx,gy,wx,wy]=path[t].slice(3,7);
     ctx.beginPath();ctx.arc(gx,gy,.26,0,Math.PI*2);ctx.strokeStyle='#1f64b3';ctx.lineWidth=.04;ctx.stroke();
