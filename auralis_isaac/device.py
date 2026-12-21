@@ -1,6 +1,7 @@
 """Measure reciprocal microphone responses using Auralis."""
 
 import argparse
+from pathlib import Path
 
 import numpy as np
 from scipy.signal import resample_poly
@@ -57,6 +58,21 @@ def bake(path, g1=None, dense=False, workers=1):
     else:
         v, f = shell(virtual_layout(48) * [0.083, 0.076, 0.103])
         w, g = shell(virtual_layout(48) * [0.11, 0.185, 0.22] + [0, 0, -0.345])
+    if Path(path).suffix.lower() == ".sofa":
+        from .assets import bake_rigid
+
+        return bake_rigid(
+            path,
+            np.vstack((v[f], w[g])),
+            MICS,
+            mount,
+            names=("front", "left", "rear", "right"),
+            directions=512,
+            holdout=64 if dense else 0,
+            geometry="g1_minimal" if g1 else "ellipsoids",
+        )
+    if Path(path).suffix.lower() != ".npz":
+        raise ValueError("Choose .sofa for a rigid device or .npz for a material bake")
     room = au.Room(
         np.vstack([v, w]),
         np.vstack([f, g + len(v)]),
@@ -185,8 +201,15 @@ def measure(
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("path")
+    p.add_argument("path", nargs="?", default="runs/g1-bem.sofa")
     p.add_argument("--g1")
     p.add_argument("--workers", type=int, default=1, help="Auralis pair workers")
-    p.add_argument("--dense", action="store_true", help="512 directions plus 64 validation probes")
-    bake(**vars(p.parse_args()))
+    p.add_argument(
+        "--dense",
+        action="store_true",
+        help="Include 64 validation probes and use 512 directions for NPZ too",
+    )
+    args = p.parse_args()
+    if args.path == "runs/g1-bem.sofa" and not args.g1:
+        args.g1 = "runs/g1/robot.usd"
+    bake(**vars(args))

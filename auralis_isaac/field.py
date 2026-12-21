@@ -31,7 +31,9 @@ def fingerprint(scene):
     return key.hexdigest()
 
 
-def bake(directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS, scene=None):
+def bake(
+    directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS, scene=None, native=False
+):
     import auralis as au
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -43,6 +45,8 @@ def bake(directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS, sce
     else:
         room = au.Room.shoebox((6, 6, 3), materials=MATERIALS)
     mics = [au.Receiver(p, name=f"m{j}") for j, p in enumerate(grid(receivers))]
+    if native and workers != 1:
+        raise ValueError("A native field is built in a single invocation")
     for i, xyz in enumerate(grid(sources)):
         if i % workers != rank:
             continue
@@ -55,6 +59,7 @@ def bake(directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS, sce
             ir_length=0.4,
             ambisonic_order=2,
             engine={
+                **({"fs": FS} if native else {}),
                 "n_rays": 12000,
                 "ism_order": 2,
                 "wave_ambi_order": 2,
@@ -62,6 +67,15 @@ def bake(directory, rank=0, workers=1, sources=SOURCES, receivers=RECEIVERS, sce
                 "engine": "gpu",
             },
         )
+        if native:
+            field = sim.bake_field(grid(sources), grid(receivers), ambisonic_order=2)
+            if field.sample_rate != FS or not np.isfinite(field.responses).all():
+                raise ValueError("Invalid Auralis field")
+            field.save(directory / "field.npz")
+            metadata = dict(scene.metadata) if scene else {}
+            metadata["geometry"] = fingerprint(scene)
+            (directory / "field.scene.json").write_text(json.dumps(metadata, indent=2) + "\n")
+            return
         result = sim.run(progress=False)
         channels = []
         for mic in mics:
@@ -121,7 +135,11 @@ def merge(directory, sources=SOURCES, receivers=RECEIVERS, scene=None):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("directory", type=Path)
-    p.add_argument("--merge", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--merge", action="store_true")
+    mode.add_argument(
+        "--native", action="store_true", help="Save an Auralis field with path records in one pass"
+    )
     p.add_argument("--rank", type=int, default=0)
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--scene", type=Path)
@@ -136,4 +154,4 @@ if __name__ == "__main__":
     if args.merge:
         merge(args.directory, scene=scene)
     else:
-        bake(args.directory, args.rank, args.workers, scene=scene)
+        bake(args.directory, args.rank, args.workers, scene=scene, native=args.native)

@@ -179,10 +179,24 @@ class AcousticRobot:
         links=None,
         radius=1.0,
         transition=1700,
+        solver="auto",
+        engine="gpu",
     ):
         import auralis as au
 
+        from .assets import bake_rigid
         from .device import measure
+
+        if solver == "auto":
+            solver = "material" if self.materials else "bem"
+        if solver not in ("material", "bem") or engine not in ("native", "gpu"):
+            raise ValueError("Unknown device solver or engine")
+        if solver == "bem" and self.materials:
+            raise ValueError(
+                "BEM assumes rigid surfaces. Use the material solver for explicit coefficients"
+            )
+        if solver == "material" and engine != "gpu":
+            raise ValueError("The material bake uses the GPU engine")
 
         mount, offsets, blocks = self.geometry(links)
         if (
@@ -213,7 +227,11 @@ class AcousticRobot:
             start += len(v)
         faces = np.vstack(faces)
         params = [
-            1,
+            2,
+            solver,
+            engine,
+            16000,
+            344,
             au.__version__,
             directions,
             holdout,
@@ -225,8 +243,30 @@ class AcousticRobot:
         for data in (mount, offsets, vertices, faces, np.asarray(labels)):
             key.update(str(data.shape).encode())
             key.update(data.tobytes())
-        target = Path(cache) / (key.hexdigest() + ".npz")
-        if not target.is_file():
+        target = Path(cache) / (key.hexdigest() + (".sofa" if solver == "bem" else ".npz"))
+        if solver == "bem":
+            files = [target.with_suffix(".mount.json")]
+            if holdout:
+                files.append(target.with_suffix(".probes.npz"))
+            if not all(p.is_file() for p in [target, *files]):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+                    work = Path(temp) / target.name
+                    bake_rigid(
+                        work,
+                        vertices[faces],
+                        offsets,
+                        mount,
+                        directions=directions,
+                        holdout=holdout,
+                        radius=radius,
+                        engine=engine,
+                        geometry=key.hexdigest(),
+                    )
+                    for sidecar in files:
+                        (Path(temp) / sidecar.name).replace(sidecar)
+                    work.replace(target)
+        elif not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             room = au.Room(vertices, faces, np.asarray(labels), list(materials), materials)
             with tempfile.TemporaryDirectory(dir=target.parent) as temp:

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -27,7 +28,26 @@ def errors(pred, target):
     }
 
 
-def compare(baseline, dense):
+def compare(baseline, dense=None):
+    if dense is None:
+        from .assets import load_device
+
+        path = Path(baseline)
+        if path.suffix.lower() != ".sofa":
+            raise ValueError("Supply one SOFA file or two NPZ files")
+        if not json.loads(path.with_suffix(".mount.json").read_text())["holdout"]:
+            raise ValueError("Bake with held-out probes first")
+        device, _, _ = load_device(path)
+        with np.load(path.with_suffix(".probes.npz")) as probes:
+            query = torch.tensor(probes["test_directions"], dtype=torch.float32)
+            target = torch.tensor(probes["test_response"], dtype=torch.float32).transpose(0, 1)
+        directions = torch.tensor(device.directions, dtype=torch.float32)
+        if (query @ directions.T).max() > 1 - 1e-6:
+            raise ValueError("Validation directions overlap with fitted samples")
+        lookup = DirectionalIR(
+            directions, torch.tensor(device.ir, dtype=torch.float32).transpose(0, 1)
+        )
+        return {"dense_interpolation": errors(lookup(query), target)}
     with np.load(baseline) as old, np.load(dense) as new:
         for key in ("fs", "latency", "offsets", "mount", "geometry"):
             np.testing.assert_array_equal(old[key], new[key])
@@ -48,5 +68,5 @@ def compare(baseline, dense):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline")
-    parser.add_argument("dense")
+    parser.add_argument("dense", nargs="?")
     print(json.dumps(compare(**vars(parser.parse_args())), indent=2))
