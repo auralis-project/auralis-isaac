@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 from .beacon import codes, model, signature
 from .continuous import Continuous
+from .exploration import INTERVAL, Explorer, observation, steer
 from .indirect import Listener
 from .indirect import inputs as listening_inputs
 from .memory import SpatialMemory
@@ -74,7 +75,7 @@ def guide(bearing, ranges, rays, estimate):
 
 
 @torch.no_grad()
-def trial(env, args, net, actor, scanner, mode, advisor=None):
+def trial(env, args, net, actor, scanner, mode, advisor=None, explorer=None):
     base = env.unwrapped
     device = base.device
     n = base.num_envs
@@ -117,6 +118,10 @@ def trial(env, args, net, actor, scanner, mode, advisor=None):
     planner = SpatialMemory(n, device) if args.memory else None
     plans = []
     predictions = []
+    confidence = []
+    strategies = []
+    strategy = torch.full_like(row, -1)
+    last_decision = None
     scans = []
     last_pose = None
     for tick in range(args.steps):
@@ -159,13 +164,39 @@ def trial(env, args, net, actor, scanner, mode, advisor=None):
                 if advisor is not None:
                     relative = root.transpose(1, 2) @ head
                     head_yaw = torch.atan2(relative[:, 1, 0], relative[:, 0, 0])
-                    logits, direct = advisor(
+                    result = advisor(
                         listening_inputs(window, reference[query], ranges, features, pred, head_yaw)
                     )
-                    advice = logits, direct.sigmoid()
-                    predictions.append(torch.cat([logits, advice[1][:, None]], 1))
+                    if args.generalize:
+                        logits, probability, trust, concentration, upper = result
+                        confidence.append(torch.stack([trust, concentration, upper], 1))
+                        advice = logits, probability, trust
+                    else:
+                        logits, direct = result
+                        probability = direct.sigmoid()
+                        advice = logits, probability
+                    predictions.append(torch.cat([logits, probability[:, None]], 1))
                 if tick >= 17:
                     strength = (2 * features[:, 164:168].mean(1)).exp()
+                    if explorer is not None:
+                        if (tick - 17) % (6 * INTERVAL) == 0:
+                            displacement = (
+                                (xy - last_decision).norm(dim=1)
+                                if last_decision is not None
+                                else torch.zeros_like(estimate)
+                            )
+                            state = observation(
+                                ranges,
+                                result,
+                                estimate,
+                                features[:, -1].exp(),
+                                strength,
+                                strategy,
+                                displacement,
+                            )
+                            strategy = explorer(state)[0].argmax(1)
+                            last_decision = xy
+                        advice = steer(result, strategy)
                     command, finish, plan = planner.step(
                         delta,
                         ranges,
@@ -180,6 +211,8 @@ def trial(env, args, net, actor, scanner, mode, advisor=None):
                     planner.integrate(delta)
                     plan = torch.cat([planner.pose, planner.pose[:, :2], planner.pose[:, :2]], 1)
                 plans.append(plan)
+                if explorer is not None:
+                    strategies.append(strategy)
                 scans.append(ranges)
             elif tick >= 17:
                 bearing = local.squeeze(-1)
@@ -226,6 +259,8 @@ def trial(env, args, net, actor, scanner, mode, advisor=None):
             ),
             "goal": goal.cpu(),
             **({"advice": torch.stack(predictions).cpu()} if predictions else {}),
+            **({"confidence": torch.stack(confidence).cpu()} if confidence else {}),
+            **({"strategy": torch.stack(strategies).cpu()} if strategies else {}),
             "pair": pair.cpu(),
             "distance": distance.cpu(),
             "initial": initial.cpu(),
@@ -281,7 +316,15 @@ def main():
         "--active", action="store_true", help="Choose listening points for occluded beacons"
     )
     p.add_argument("--listener", type=Path, default=Path("runs/phase9/model/listener.pt"))
+    p.add_argument(
+        "--generalize", action="store_true", help="Gate active listening by ensemble confidence"
+    )
+    p.add_argument("--ensemble", type=Path, default=Path("runs/phase10/model/ensemble.pt"))
+    p.add_argument("--explore", action="store_true", help="Choose listening strategies with PPO")
+    p.add_argument("--explorer", type=Path, default=Path("runs/phase11/model/explorer.pt"))
     args = p.parse_args()
+    args.generalize |= args.explore
+    args.active |= args.generalize
     args.memory |= args.active
     if args.out.exists() or args.steps < 18 or args.num_envs < 2:
         p.error("Choose a fresh output directory, at least 18 steps and two robots")
@@ -292,7 +335,20 @@ def main():
         net.load_state_dict(torch.load(args.bearing, weights_only=True, map_location=device))
         scanner = RangeSensor(args.scene, device)
         advisor = None
-        if args.active:
+        explorer = None
+        if args.explore:
+            explorer = Explorer().to(device).eval()
+            explorer.load_state_dict(
+                torch.load(args.explorer, weights_only=True, map_location=device)
+            )
+        if args.generalize:
+            from .generalize import Ensemble
+
+            advisor = Ensemble().to(device).eval()
+            advisor.load_state_dict(
+                torch.load(args.ensemble, weights_only=True, map_location=device)
+            )
+        elif args.active:
             advisor = Listener().to(device).eval()
             advisor.load_state_dict(
                 torch.load(args.listener, weights_only=True, map_location=device)
@@ -301,7 +357,7 @@ def main():
         (args.out / "config.json").write_text(json.dumps(vars(args), default=str, indent=2))
         results = {}
         for mode in args.modes:
-            results[mode] = trial(env, args, net, actor, scanner, mode, advisor)
+            results[mode] = trial(env, args, net, actor, scanner, mode, advisor, explorer)
             print(mode, results[mode], flush=True)
             (args.out / "metrics.json").write_text(json.dumps(results, indent=2) + "\n")
 
