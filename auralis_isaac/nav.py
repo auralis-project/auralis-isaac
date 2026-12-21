@@ -86,12 +86,15 @@ class Listening:
         torch.testing.assert_close(
             self.sources, torch.as_tensor(room.source_grid, device=device).float()
         )
-        self.hops = routes(self.meta["edges"], len(self.nodes)).to(device)
-        # Path zero is Auralis' direct arrival. Only the evaluator sees visibility.
+        if "edges" in self.meta:
+            self.hops = routes(self.meta["edges"], len(self.nodes)).to(device)
+        # Path zero is Auralis' direct arrival. Used for labels and evaluation.
         with np.load(path / "field.npz") as data:
             keys = data["keys"]
         direct = torch.as_tensor(keys[keys[:, 2] == 0, :2], device=device)
-        self.visible = torch.zeros(4, len(self.nodes), dtype=torch.bool, device=device)
+        self.visible = torch.zeros(
+            len(self.sources), len(self.nodes), dtype=torch.bool, device=device
+        )
         self.visible[direct[:, 0], direct[:, 1]] = True
         self.sensor = au.AcousticSensor(
             room,

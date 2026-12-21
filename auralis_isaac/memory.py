@@ -91,7 +91,8 @@ class SpatialMemory:
         explore = frontier.float() * (1 - expand(wall, 7)) * (d > 0.6)
         value = score * 6 + torch.where(reliable[:, None, None], 0.0, explore * 35)
         if advice is not None:
-            logits, visible = advice
+            logits, visible = advice[:2]
+            use_direction = advice[2] if len(advice) == 3 else visible < 0.5
             x, y, a = self.pose[:, :, None, None].unbind(1)
             angle = torch.atan2(self.grid[..., 1] - y, self.grid[..., 0] - x) - a
             bins = (angle * (logits.shape[1] / (2 * math.pi))).round().long() % logits.shape[1]
@@ -102,7 +103,7 @@ class SpatialMemory:
             merit = 6 * direction - 18 * (d - 1.2).abs() + 8 * information - 1.5 * self.visits
             valid = ~(blocked | unknown) & (d >= 0.45) & (d <= 2)
             merit.masked_fill_(~valid, -1e4)
-            seek = (visible < 0.5) & valid.flatten(1).any(1) & (self.confirm == 0)
+            seek = use_direction & valid.flatten(1).any(1) & (self.confirm == 0)
             value = torch.where(seek[:, None, None], merit, value)
         value.masked_fill_(blocked, -1e4)
         for _ in range(52):

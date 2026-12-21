@@ -104,7 +104,7 @@ def teacher(listener, node, goal, position, yaw):
 
 
 @torch.no_grad()
-def collect(args, bearing, seeds, batches, seed):
+def collect(args, bearing, seeds, batches, seed, *, imported=False):
     from .homing import RangeSensor
 
     device = "cuda:0"
@@ -113,21 +113,36 @@ def collect(args, bearing, seeds, batches, seed):
     signals = codes(device)
     records = []
     for scene in seeds:
-        folder = args.root / str(scene)
+        folder = args.imports / f"proc{scene}" if imported else args.root / str(scene)
         listener = Listening(folder, args.device_ir, n, device, neighbors=2)
         scanner = RangeSensor(folder, device)
-        edges = torch.tensor(listener.meta["edges"], device=device)
+        if imported:
+            from .generalize import destinations
+
+            targets = destinations(folder, listener.meta, device)
+        else:
+            edges = torch.tensor(listener.meta["edges"], device=device)
         for _ in range(batches):
 
             def random(*shape):
                 return torch.rand(*shape, generator=gen, device=device)
 
-            a, b, gain = emitters(n, device, gen)
-            edge = edges[torch.randint(len(edges), (n,), generator=gen, device=device)]
-            p, q = listener.nodes[edge].unbind(1)
-            position = torch.lerp(p, q, random(n, 1))
-            position[:, :2] += (random(n, 2) - 0.5) * 0.32
-            node = torch.cdist(position, listener.nodes).argmin(1)
+            if imported:
+                count = len(listener.sources)
+                a = torch.randint(count, (n,), generator=gen, device=device)
+                b = (a + torch.randint(1, count, (n,), generator=gen, device=device)) % count
+                gain = 0.5 + random(n, 2)
+                node = torch.randint(len(listener.nodes), (n,), generator=gen, device=device)
+                node[: n // 8] = 0
+                position = listener.nodes[node].clone()
+                position[:, :2] += (random(n, 2) - 0.5) * 0.24
+            else:
+                a, b, gain = emitters(n, device, gen)
+                edge = edges[torch.randint(len(edges), (n,), generator=gen, device=device)]
+                p, q = listener.nodes[edge].unbind(1)
+                position = torch.lerp(p, q, random(n, 1))
+                position[:, :2] += (random(n, 2) - 0.5) * 0.32
+                node = torch.cdist(position, listener.nodes).argmin(1)
             yaw = (random(n) - 0.5) * 2 * math.pi
             head = (random(n) - 0.5) * 0.32
 
@@ -145,7 +160,12 @@ def collect(args, bearing, seeds, batches, seed):
                 reference = signals[i : i + 1]
                 features = signature(audio, reference)
                 x = inputs(audio, reference, scan, features, bearing(features), head)
-                records.append((x, *teacher(listener, node, goal, position, yaw)))
+                if imported:
+                    dx, dy = (targets[goal, node] - position[:, :2]).unbind(1)
+                    route = ((torch.atan2(dy, dx) - yaw) * (36 / math.pi)).round().long() % 72
+                    records.append((x, route, listener.visible[goal, node]))
+                else:
+                    records.append((x, *teacher(listener, node, goal, position, yaw)))
         print("sampled", scene, flush=True)
         del listener
     return tuple(map(torch.cat, zip(*records)))
