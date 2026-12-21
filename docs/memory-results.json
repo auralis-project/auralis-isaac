@@ -1,0 +1,164 @@
+{
+  "201": {
+    "episodes": 24,
+    "reactive": 11,
+    "memory": 14,
+    "gained": 6,
+    "lost": 3,
+    "blocked": 16,
+    "blocked_reactive": 6,
+    "blocked_memory": 6,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      3,
+      0
+    ]
+  },
+  "202": {
+    "episodes": 24,
+    "reactive": 10,
+    "memory": 11,
+    "gained": 6,
+    "lost": 5,
+    "blocked": 16,
+    "blocked_reactive": 5,
+    "blocked_memory": 3,
+    "resets": [
+      0,
+      2
+    ],
+    "wrong_stops": [
+      7,
+      0
+    ]
+  },
+  "203": {
+    "episodes": 24,
+    "reactive": 16,
+    "memory": 17,
+    "gained": 6,
+    "lost": 5,
+    "blocked": 16,
+    "blocked_reactive": 8,
+    "blocked_memory": 9,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      1,
+      0
+    ]
+  },
+  "204": {
+    "episodes": 24,
+    "reactive": 4,
+    "memory": 9,
+    "gained": 5,
+    "lost": 0,
+    "blocked": 16,
+    "blocked_reactive": 0,
+    "blocked_memory": 1,
+    "resets": [
+      0,
+      1
+    ],
+    "wrong_stops": [
+      4,
+      0
+    ]
+  },
+  "proc1": {
+    "episodes": 24,
+    "reactive": 21,
+    "memory": 19,
+    "gained": 2,
+    "lost": 4,
+    "blocked": 8,
+    "blocked_reactive": 7,
+    "blocked_memory": 8,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ]
+  },
+  "proc7": {
+    "episodes": 24,
+    "reactive": 17,
+    "memory": 18,
+    "gained": 1,
+    "lost": 0,
+    "blocked": 0,
+    "blocked_reactive": 0,
+    "blocked_memory": 0,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ]
+  },
+  "proc16": {
+    "episodes": 24,
+    "reactive": 18,
+    "memory": 21,
+    "gained": 4,
+    "lost": 1,
+    "blocked": 0,
+    "blocked_reactive": 0,
+    "blocked_memory": 0,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      4,
+      0
+    ]
+  },
+  "replica": {
+    "episodes": 24,
+    "reactive": 4,
+    "memory": 13,
+    "gained": 9,
+    "lost": 0,
+    "blocked": 8,
+    "blocked_reactive": 0,
+    "blocked_memory": 0,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ]
+  },
+  "all": {
+    "episodes": 192,
+    "reactive": 101,
+    "memory": 122,
+    "gained": 39,
+    "lost": 18,
+    "blocked": 80,
+    "blocked_reactive": 26,
+    "blocked_memory": 27,
+    "resets": [
+      0,
+      3
+    ],
+    "wrong_stops": [
+      19,
+      0
+    ]
+  }
+}

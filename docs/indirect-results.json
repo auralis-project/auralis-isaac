@@ -1,0 +1,196 @@
+{
+  "201": {
+    "episodes": 24,
+    "memory": 14,
+    "active": 24,
+    "gained": 10,
+    "lost": 0,
+    "blocked": 16,
+    "blocked_memory": 6,
+    "blocked_active": 16,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 0,
+    "missed_blocked_start": 0
+  },
+  "202": {
+    "episodes": 24,
+    "memory": 11,
+    "active": 24,
+    "gained": 13,
+    "lost": 0,
+    "blocked": 16,
+    "blocked_memory": 3,
+    "blocked_active": 16,
+    "resets": [
+      2,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 0,
+    "missed_blocked_start": 0
+  },
+  "203": {
+    "episodes": 24,
+    "memory": 17,
+    "active": 24,
+    "gained": 7,
+    "lost": 0,
+    "blocked": 16,
+    "blocked_memory": 9,
+    "blocked_active": 16,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 0,
+    "missed_blocked_start": 0
+  },
+  "204": {
+    "episodes": 24,
+    "memory": 9,
+    "active": 24,
+    "gained": 15,
+    "lost": 0,
+    "blocked": 16,
+    "blocked_memory": 1,
+    "blocked_active": 16,
+    "resets": [
+      1,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 0,
+    "missed_blocked_start": 0
+  },
+  "proc1": {
+    "episodes": 24,
+    "memory": 19,
+    "active": 2,
+    "gained": 0,
+    "lost": 17,
+    "blocked": 8,
+    "blocked_memory": 8,
+    "blocked_active": 1,
+    "resets": [
+      0,
+      2
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 16,
+    "missed_blocked_start": 0
+  },
+  "proc7": {
+    "episodes": 24,
+    "memory": 18,
+    "active": 19,
+    "gained": 2,
+    "lost": 1,
+    "blocked": 0,
+    "blocked_memory": 0,
+    "blocked_active": 0,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 11,
+    "missed_blocked_start": 0
+  },
+  "proc16": {
+    "episodes": 24,
+    "memory": 21,
+    "active": 20,
+    "gained": 1,
+    "lost": 2,
+    "blocked": 0,
+    "blocked_memory": 0,
+    "blocked_active": 0,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 0,
+    "missed_blocked_start": 0
+  },
+  "replica": {
+    "episodes": 24,
+    "memory": 13,
+    "active": 15,
+    "gained": 2,
+    "lost": 0,
+    "blocked": 8,
+    "blocked_memory": 0,
+    "blocked_active": 1,
+    "resets": [
+      0,
+      0
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 8,
+    "missed_blocked_start": 0
+  },
+  "all": {
+    "episodes": 192,
+    "memory": 122,
+    "active": 152,
+    "gained": 50,
+    "lost": 20,
+    "blocked": 80,
+    "blocked_memory": 27,
+    "blocked_active": 66,
+    "resets": [
+      3,
+      2
+    ],
+    "wrong_stops": [
+      0,
+      0
+    ],
+    "false_blocked_start": 35,
+    "missed_blocked_start": 0
+  },
+  "controls-203": {
+    "mute": {
+      "episodes": 24,
+      "original_target": 0,
+      "other_target": 0,
+      "resets": 0
+    },
+    "swap": {
+      "episodes": 24,
+      "original_target": 0,
+      "other_target": 24,
+      "resets": 0
+    }
+  }
+}
