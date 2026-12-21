@@ -18,8 +18,8 @@ output{font-variant-numeric:tabular-nums}strong{padding:7px 12px;background:#e3e
 <canvas aria-label="Overhead view of the apartment, robot path, beacon and distractor"></canvas>
 <div class="row"><button id="play">Play</button><input id="time" type="range" min="0" value="0" aria-label="Time"><output id="clock"></output></div>
 <div class="row" style="margin-top:12px"><audio id="audio" controls></audio><span id="note">Episode 1 · left and right microphones, gaps removed</span></div>
-<footer><div class="row"><b style="color:#007d78">➤ G1 path</b><b style="color:#c24717">◎ Beacon</b><b style="color:#8658a8">× Distractor</b><span>Dashed line to current waypoint</span></div>
-Recorded positions every 120 ms. Each trial starts in the lower left room. The oracle receives the correct destination. The trained controller estimates it from four microphones at each waypoint.</footer>
+<footer><div class="row"><b style="color:#007d78">➤ G1 path</b><b style="color:#c24717">◎ Beacon</b><b style="color:#8658a8">× Distractor</b></div>
+<span id="description"></span></footer>
 <script>
 const data=__RUNS__,get=id=>document.getElementById(id);
 const scene=get('scene'),mode=get('mode'),robot=get('robot'),time=get('time'),play=get('play');
@@ -37,6 +37,8 @@ function choose(){
  audio.hidden=robot.value!=='0'||!clip;
  if(!audio.hidden)audio.src=clip;
  get('note').hidden=audio.hidden;
+ get('note').textContent='Episode 1 · left and right microphones'+(room.continuous?' · continuous capture':' · gaps removed');
+ get('description').textContent='Recorded positions every 120 ms. '+(room.homing?'The controller hears the selected code and senses nearby obstacles. The map is shown for review only.':'The dashed line leads to the current waypoint. The oracle receives the destination.');
  draw()
 }
 function draw(){
@@ -50,7 +52,8 @@ function draw(){
  let [a,b]=room.sources[target];circle(a,b,.18,'#c24717');circle(a,b,.125,'white');circle(a,b,.08,'#c24717');
  [a,b]=room.sources[noise];for(let k of [-1,1])line([[a-.13,b-k*.13],[a+.13,b+k*.13]],'#8658a8',.065);
  const t=+time.value,[x,y,angle,node]=path[t];
- line(path.slice(0,t+1),'#007d78',.055);ctx.setLineDash([.07,.06]);line([[x,y],room.nodes[node]],'#007d78',.028);ctx.setLineDash([]);
+ line(path.slice(0,t+1),'#007d78',.055);
+ if(!room.homing){ctx.setLineDash([.07,.06]);line([[x,y],room.nodes[node]],'#007d78',.028);ctx.setLineDash([])}
  ctx.translate(x,y);ctx.rotate(angle);circle(0,0,.19,'#007d78');ctx.fillStyle='white';ctx.beginPath();ctx.moveTo(.14,0);ctx.lineTo(-.09,.1);ctx.lineTo(-.04,0);ctx.lineTo(-.09,-.1);ctx.fill();
  get('clock').value=(t*.12).toFixed(2)+' / '+(time.max*.12).toFixed(2)+' s';
 }

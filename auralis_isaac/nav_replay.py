@@ -28,20 +28,28 @@ def replay(run):
 
     config = json.loads((run / "config.json").read_text())
     scene = load_usd(Path(config["scene"]) / "apartment.usdc")
-    walls = {"partition", "jamb", "junction", "door"}
+    walls = {"partition", "jamb", "junction", "door", "proxy"}
+    homing = "bearing" in config
+    bounds = np.vstack([p.vertices for p in scene.parts])
+    lo = np.zeros(2) if "size" in scene.metadata else bounds.min(0)[:2]
+    size = scene.metadata.get("size", bounds.max(0)[:2] - lo)
     boxes = []
     for part in scene.parts:
         if part.name.startswith("shell_") or part.name == "lintel":
             continue
         a, b = part.vertices
-        boxes.append([*a[:2], *(b - a)[:2], int(part.name in walls)])
+        boxes.append([*(a[:2] - lo), *(b - a)[:2], int(part.name in walls)])
     runs = {}
     for mode in config["modes"]:
         data = torch.load(run / (mode + ".pt"), weights_only=True, map_location="cpu")
         traces = []
         for i, path in enumerate(data["trace"].transpose(0, 1)):
             steps = int(data["steps"][i])
-            path = path[: steps // 6 + 1, :4]
+            count = max(1, (steps + 1) // 6) if homing else steps // 6 + 1
+            path = path[:count, : 3 if homing else 4].numpy().astype(float)
+            path[:, :2] -= lo
+            target = int(data["goal"][i])
+            noise = int(data["pair"][i].sum()) - target if homing else int(data["noise"][i])
             status = (
                 "reached"
                 if data["success"][i]
@@ -55,20 +63,22 @@ def replay(run):
             )
             traces.append(
                 [
-                    int(data["goal"][i]),
-                    int(data["noise"][i]),
+                    target,
+                    noise,
                     status,
-                    path.numpy().astype(float).round(4).tolist(),
+                    path.round(4).tolist(),
                 ]
             )
         runs[mode] = traces
     return {
-        "size": scene.metadata["size"][:2],
+        "size": list(size[:2]),
+        "continuous": homing or config.get("continuous", False),
+        "homing": homing,
         "boxes": boxes,
         "runs": runs,
         "audio": {m: stereo(run / (m + ".wav")) for m in runs if (run / (m + ".wav")).exists()},
-        "nodes": scene.metadata["nodes"],
-        "sources": scene.metadata["emitters"],
+        "nodes": [] if homing else scene.metadata["nodes"],
+        "sources": (np.array(scene.metadata["emitters"])[:, :2] - lo).tolist(),
     }
 
 
