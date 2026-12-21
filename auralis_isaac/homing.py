@@ -12,6 +12,9 @@ from torch.nn import functional as F
 
 from .beacon import codes, model, signature
 from .continuous import Continuous
+from .indirect import Listener
+from .indirect import inputs as listening_inputs
+from .memory import SpatialMemory
 from .nav_lab import simulation, walk_policy
 from .spatial import rotation
 
@@ -71,7 +74,7 @@ def guide(bearing, ranges, rays, estimate):
 
 
 @torch.no_grad()
-def trial(env, args, net, actor, scanner, mode):
+def trial(env, args, net, actor, scanner, mode, advisor=None):
     base = env.unwrapped
     device = base.device
     n = base.num_envs
@@ -111,6 +114,11 @@ def trial(env, args, net, actor, scanner, mode):
     closest = initial.clone()
     memory = None
     last_root = None
+    planner = SpatialMemory(n, device) if args.memory else None
+    plans = []
+    predictions = []
+    scans = []
+    last_pose = None
     for tick in range(args.steps):
         active = ~(stopped | failed)
         if not active.any():
@@ -127,10 +135,53 @@ def trial(env, args, net, actor, scanner, mode):
             head = rotation(data.body_link_quat_w.torch[:, stream.audio.head])
             ranges = scanner.scan(xy, root)
             window = stream.window if mode != "mute" else torch.zeros_like(stream.window)
-            pred = net(signature(window, reference[query]))
+            features = signature(window, reference[query])
+            pred = net(features)
             local = (root.transpose(1, 2) @ head)[:, :2, :2] @ pred[:, :2, None]
             estimate = pred[:, 2].exp()
-            if tick >= 17:
+            if planner is not None:
+                yaw = torch.atan2(root[:, 1, 0], root[:, 0, 0])
+                if last_pose is None:
+                    delta = torch.zeros_like(command)
+                else:
+                    old_xy, old_yaw = last_pose
+                    dx, dy = (xy - old_xy).unbind(1)
+                    delta = torch.stack(
+                        [
+                            dx * old_yaw.cos() + dy * old_yaw.sin(),
+                            dy * old_yaw.cos() - dx * old_yaw.sin(),
+                            yaw - old_yaw,
+                        ],
+                        1,
+                    )
+                last_pose = xy, yaw
+                advice = None
+                if advisor is not None:
+                    relative = root.transpose(1, 2) @ head
+                    head_yaw = torch.atan2(relative[:, 1, 0], relative[:, 0, 0])
+                    logits, direct = advisor(
+                        listening_inputs(window, reference[query], ranges, features, pred, head_yaw)
+                    )
+                    advice = logits, direct.sigmoid()
+                    predictions.append(torch.cat([logits, advice[1][:, None]], 1))
+                if tick >= 17:
+                    strength = (2 * features[:, 164:168].mean(1)).exp()
+                    command, finish, plan = planner.step(
+                        delta,
+                        ranges,
+                        local.squeeze(-1),
+                        estimate,
+                        features[:, -1].exp(),
+                        strength,
+                        advice,
+                    )
+                    stopped |= active & finish
+                else:
+                    planner.integrate(delta)
+                    plan = torch.cat([planner.pose, planner.pose[:, :2], planner.pose[:, :2]], 1)
+                plans.append(plan)
+                scans.append(ranges)
+            elif tick >= 17:
                 bearing = local.squeeze(-1)
                 if memory is not None:
                     delta = (root.transpose(1, 2) @ last_root)[:, :2, :2]
@@ -160,13 +211,21 @@ def trial(env, args, net, actor, scanner, mode):
         steps += active.long()
         if (term | trunc).any():
             stream.reset(term | trunc)
+            if planner is not None:
+                planner.reset(term | trunc)
     success = stopped & ~failed & (distance < 0.85)
     if not torch.isfinite(distance).all():
         raise ValueError("Non-finite G1 position")
     torch.save(
         {
             "trace": torch.stack(trace).cpu(),
+            **(
+                {"plans": torch.stack(plans).cpu(), "scans": torch.stack(scans).cpu()}
+                if plans
+                else {}
+            ),
             "goal": goal.cpu(),
+            **({"advice": torch.stack(predictions).cpu()} if predictions else {}),
             "pair": pair.cpu(),
             "distance": distance.cpu(),
             "initial": initial.cpu(),
@@ -214,8 +273,16 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--num-envs", type=int, default=24)
     p.add_argument("--steps", type=int, default=1200)
+    p.add_argument(
+        "--memory", action="store_true", help="Build a local map from scans and relative odometry"
+    )
     p.add_argument("--modes", nargs="+", choices=["trained", "swap", "mute"], default=["trained"])
+    p.add_argument(
+        "--active", action="store_true", help="Choose listening points for occluded beacons"
+    )
+    p.add_argument("--listener", type=Path, default=Path("runs/phase9/model/listener.pt"))
     args = p.parse_args()
+    args.memory |= args.active
     if args.out.exists() or args.steps < 18 or args.num_envs < 2:
         p.error("Choose a fresh output directory, at least 18 steps and two robots")
     with simulation(args) as env:
@@ -224,11 +291,17 @@ def main():
         net = model().to(device).eval()
         net.load_state_dict(torch.load(args.bearing, weights_only=True, map_location=device))
         scanner = RangeSensor(args.scene, device)
+        advisor = None
+        if args.active:
+            advisor = Listener().to(device).eval()
+            advisor.load_state_dict(
+                torch.load(args.listener, weights_only=True, map_location=device)
+            )
         args.out.mkdir(parents=True)
         (args.out / "config.json").write_text(json.dumps(vars(args), default=str, indent=2))
         results = {}
         for mode in args.modes:
-            results[mode] = trial(env, args, net, actor, scanner, mode)
+            results[mode] = trial(env, args, net, actor, scanner, mode, advisor)
             print(mode, results[mode], flush=True)
             (args.out / "metrics.json").write_text(json.dumps(results, indent=2) + "\n")
 
