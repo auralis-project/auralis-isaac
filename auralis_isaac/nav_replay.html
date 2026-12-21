@@ -14,12 +14,13 @@ output{font-variant-numeric:tabular-nums}strong{padding:7px 12px;background:#e3e
 <small>AURALIS &nbsp; / &nbsp; ISAAC LAB &nbsp; / &nbsp; NEWTON</small>
 <header><h1>G1 acoustic navigation</h1><strong id="status"></strong></header>
 <div class="row"><select id="scene" aria-label="Apartment"></select><select id="mode" aria-label="Policy"></select>
-<select id="robot" aria-label="Episode"></select></div>
+<select id="robot" aria-label="Episode"></select>
+<label id="view" hidden><input type="checkbox" id="truth" checked> Show ground truth</label></div>
 <canvas aria-label="Overhead view of the apartment, robot path, beacon and distractor"></canvas>
 <div class="row"><button id="play">Play</button><input id="time" type="range" min="0" value="0" aria-label="Time"><output id="clock"></output></div>
 <div class="row" style="margin-top:12px"><audio id="audio" controls></audio><span id="note">Episode 1 · left and right microphones, gaps removed</span></div>
 <footer><div class="row"><b style="color:#007d78">➤ G1 path</b><b style="color:#c24717">◎ Beacon</b><b style="color:#8658a8">× Distractor</b></div>
-<span id="description"></span></footer>
+<output id="visibility"></output><span id="description"></span></footer>
 <script>
 const data=__RUNS__,get=id=>document.getElementById(id);
 const scene=get('scene'),mode=get('mode'),robot=get('robot'),time=get('time'),play=get('play');
@@ -39,6 +40,8 @@ function choose(){
  get('note').hidden=audio.hidden;
  get('note').textContent='Episode 1 · left and right microphones'+(room.continuous?' · continuous capture':' · gaps removed');
  get('description').textContent='Recorded positions every 120 ms. '+(room.homing?'The controller hears the selected code and senses nearby obstacles. The map is shown for review only.':'The dashed line leads to the current waypoint. The oracle receives the destination.');
+ get('view').hidden=!room.memory;
+ if(room.memory)get('description').textContent='Blue dots show accumulated range hits. The blue ring marks the estimated beacon and the dashed line points to the next steering target. Estimates can fall outside the apartment.';
  draw()
 }
 function draw(){
@@ -46,17 +49,43 @@ function draw(){
  ctx.translate((W-s*w)/2,(H+s*h)/2);ctx.scale(s,-s);
  const line=(pts,c,width)=>{ctx.beginPath();for(const p of pts)ctx.lineTo(p[0],p[1]);ctx.strokeStyle=c;ctx.lineWidth=width;ctx.stroke()};
  ctx.fillStyle='white';ctx.fillRect(0,0,w,h);ctx.strokeStyle='#203d42';ctx.lineWidth=.09;ctx.strokeRect(0,0,w,h);
+ const t=+time.value,[x,y,angle,node]=path[t];
+ get('visibility').textContent='';
+ if(!room.memory||get('truth').checked){
  for(let [x,y,a,b,wall] of room.boxes){ctx.fillStyle=wall?'#203d42':'#d6ddd9';ctx.fillRect(x,y,a,b)}
+ }
  const circle=(x,y,r,c)=>{ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill()};
  for(const [x,y] of room.nodes)circle(x,y,.043,'#92a7a5');
+ if(!room.memory||get('truth').checked){
  let [a,b]=room.sources[target];circle(a,b,.18,'#c24717');circle(a,b,.125,'white');circle(a,b,.08,'#c24717');
  [a,b]=room.sources[noise];for(let k of [-1,1])line([[a-.13,b-k*.13],[a+.13,b+k*.13]],'#8658a8',.065);
- const t=+time.value,[x,y,angle,node]=path[t];
+ }
+ if(room.memory){
+   ctx.fillStyle='#4599ca88';
+   for(let j=2;j<=t;j++){
+    const r=path[j],end=r.length-(room.active?2:0);
+    for(let i=7;i<end;i++){
+     if(r[i]>=60)continue;
+     const a=r[2]+2*Math.PI*(i-7)/(end-7),d=.05*r[i];
+     ctx.fillRect(r[0]+d*Math.cos(a)-.018,r[1]+d*Math.sin(a)-.018,.036,.036);
+    }
+   }
+   if(t>=2){
+    if(room.active){
+     const [bin,p]=path[t].slice(-2),a=angle+bin*Math.PI/36;
+     get('visibility').textContent='Predicted direct path '+Math.round(p*100)+'% · Gold shows the learned direction. ';
+     line([[x,y],[x+.95*Math.cos(a),y+.95*Math.sin(a)]],'#bd8512',.065);
+    }
+    const [gx,gy,wx,wy]=path[t].slice(3,7);
+    ctx.beginPath();ctx.arc(gx,gy,.26,0,Math.PI*2);ctx.strokeStyle='#1f64b3';ctx.lineWidth=.04;ctx.stroke();
+    ctx.setLineDash([.07,.06]);line([[x,y],[wx,wy]],'#1f64b3',.04);ctx.setLineDash([]);
+   }
+ }
  line(path.slice(0,t+1),'#007d78',.055);
  if(!room.homing){ctx.setLineDash([.07,.06]);line([[x,y],room.nodes[node]],'#007d78',.028);ctx.setLineDash([])}
  ctx.translate(x,y);ctx.rotate(angle);circle(0,0,.19,'#007d78');ctx.fillStyle='white';ctx.beginPath();ctx.moveTo(.14,0);ctx.lineTo(-.09,.1);ctx.lineTo(-.04,0);ctx.lineTo(-.09,-.1);ctx.fill();
  get('clock').value=(t*.12).toFixed(2)+' / '+(time.max*.12).toFixed(2)+' s';
 }
 play.onclick=()=>{if(timer)return pause();if(time.value===time.max)time.value=0;play.textContent='Pause';draw();timer=setInterval(()=>{time.value=+time.value+1;draw();if(time.value===time.max)pause()},120)};
-time.oninput=draw;scene.onchange=chooseScene;mode.onchange=chooseMode;robot.onchange=choose;window.onresize=draw;chooseScene();
+get('truth').onchange=draw;time.oninput=draw;scene.onchange=chooseScene;mode.onchange=chooseMode;robot.onchange=choose;window.onresize=draw;chooseScene();
 </script></html>

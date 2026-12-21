@@ -23,6 +23,17 @@ def stereo(path):
     return "data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def spatial_trace(path, plans, scans):
+    """Transform estimates from the initial body frame for display only."""
+    yaw = path[0, 2]
+    c, s = np.cos(yaw), np.sin(yaw)
+    rot = np.array([[c, s], [-s, c]])
+    marks = plans[:, 3:7].reshape(-1, 2, 2) @ rot + path[0, :2]
+    mapped = np.column_stack([path, marks.reshape(len(path), 4)])
+    # Store scans as five-centimetre range bins.
+    return np.column_stack([mapped, np.rint(scans / 0.05)])
+
+
 def replay(run):
     from .usd import load_usd
 
@@ -48,6 +59,13 @@ def replay(run):
             count = max(1, (steps + 1) // 6) if homing else steps // 6 + 1
             path = path[:count, : 3 if homing else 4].numpy().astype(float)
             path[:, :2] -= lo
+            if "plans" in data:
+                path = spatial_trace(
+                    path, data["plans"][:count, i].numpy(), data["scans"][:count, i].numpy()
+                )
+            if "advice" in data:
+                advice = data["advice"][:count, i].numpy()
+                path = np.column_stack([path, advice[:, :72].argmax(1), advice[:, 72]])
             target = int(data["goal"][i])
             noise = int(data["pair"][i].sum()) - target if homing else int(data["noise"][i])
             status = (
@@ -74,6 +92,8 @@ def replay(run):
         "size": list(size[:2]),
         "continuous": homing or config.get("continuous", False),
         "homing": homing,
+        "memory": config.get("memory", False),
+        "active": config.get("active", False),
         "boxes": boxes,
         "runs": runs,
         "audio": {m: stereo(run / (m + ".wav")) for m in runs if (run / (m + ".wav")).exists()},
