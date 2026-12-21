@@ -70,7 +70,7 @@ def cues(audio, yaw):
 class Listening:
     """Independent 120 ms recordings following a 120 ms warm-up at each stop."""
 
-    def __init__(self, path, device_ir, batch, device):
+    def __init__(self, path, device_ir, batch, device, *, neighbors=1):
         import auralis as au
 
         room, self.meta, _ = load_field(path / "field.npz")
@@ -102,7 +102,7 @@ class Listening:
             device_id=device,
             hybrid=True,
             ambisonic_order=2,
-            neighbors=1,
+            neighbors=neighbors,
             crossfade=False,
             cuda_graph=str(device).startswith("cuda"),
         )
