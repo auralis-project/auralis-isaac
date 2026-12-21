@@ -98,6 +98,7 @@ class SpatialSensor:
         chunk=1024,
         *,
         cuda_graph=None,
+        neighbors=None,
     ):
         import auralis as au
 
@@ -130,7 +131,8 @@ class SpatialSensor:
                 cuda_graph=self.graph,
                 ambisonic_order=2,
                 hybrid=dense,
-                interpolation="simplex",
+                interpolation="simplex" if neighbors is None else "idw",
+                neighbors=1 if neighbors is None else neighbors,
                 direct_window=window if dense else None,
                 crossfade=True,
             )

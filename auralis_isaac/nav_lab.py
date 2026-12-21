@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -61,7 +62,9 @@ def configure(cfg, folder, temp):
     scene.save(collision)
     cfg.sim.physics.solver_cfg.nconmax = 48
     cfg.sim.physics.solver_cfg.njmax = 192
-    cfg.scene.env_spacing = max(scene.metadata["size"]) * 2 + 1
+    bounds = torch.tensor([p.vertices.tolist() for p in scene.parts]).reshape(-1, 3)
+    span = (bounds.amax(0) - bounds.amin(0)).max().item()
+    cfg.scene.env_spacing = max(scene.metadata.get("size", [span])) * 2 + 1
     cfg.scene.apartment = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/Apartment",
         spawn=UsdFileCfg(usd_path=str(collision)),
@@ -82,6 +85,11 @@ def trial(env, args, listener, net, actor, mode):
     gen = torch.Generator(device=device).manual_seed(args.seed)
     goal = 1 + torch.arange(n, device=device) % 3
     _, noise, gain = emitters(n, device, gen, goal)
+    stream = None
+    if args.continuous:
+        from .continuous import Continuous
+
+        stream = Continuous(base, args, listener.sources[torch.stack([goal, noise], 1)], gain, gen)
     node = torch.zeros_like(goal)
     stopped = torch.zeros_like(goal, dtype=torch.bool)
     failed = stopped.clone()
@@ -97,18 +105,26 @@ def trial(env, args, listener, net, actor, mode):
         xy = data.root_link_pos_w.torch[:, :2] - base.scene.env_origins[:, :2] + origin
         forward = rotation(data.root_link_quat_w.torch)[:, :2, 0]
         yaw = torch.atan2(forward[:, 1], forward[:, 0])
+        if stream is not None and tick < args.steps:
+            block = stream.step()
+            if not (failed[0] | stopped[0]):
+                clips.append(block[0].clone())
         if tick % 6 == 0:
             arrival = (xy - listener.nodes[node, :2]).norm(dim=1) < 0.22
             listen = arrival & ~(failed | stopped)
-            if listen.any():
+            if listen.any() and (stream is None or tick >= 12):
                 quat = data.body_link_quat_w.torch[:, head]
                 heading = rotation(quat)[:, :2, 0]
                 angle = torch.atan2(heading[:, 1], heading[:, 0])
                 # Probe the array at the reached map node, with the articulated head rotation.
-                audio = listener.listen(node, goal, noise, angle, gain, gen, quat=quat)
+                audio = (
+                    listener.listen(node, goal, noise, angle, gain, gen, quat=quat)
+                    if stream is None
+                    else stream.window.clone()
+                )
                 if mode == "mute":
                     audio.zero_()
-                if listen[0]:
+                if stream is None and listen[0]:
                     clips.append(audio[0].clone())
                 posterior = torch.where(
                     listen[:, None], accumulate(net, posterior, audio, angle, node), posterior
@@ -124,12 +140,16 @@ def trial(env, args, listener, net, actor, mode):
             break
         delta = listener.nodes[node, :2] - xy
         command = steer(delta, yaw)
+        if stream is not None and tick < 12:
+            command.zero_()
         inputs = obs["policy"].clone()
         if inputs.shape != (n, 123):
             raise ValueError("Unexpected G1 observation layout")
         inputs[:, 9:12] = torch.where(active[:, None], command, 0.0)
         obs, _, term, trunc, _ = env.step(actor(inputs))
         failed |= active & (term | trunc)
+        if stream is not None and (term | trunc).any():
+            stream.reset(term | trunc)
         steps += active.long()
     trace = torch.stack(trace)
     # Score the first stop. Other environments may continue stepping after it.
@@ -142,9 +162,9 @@ def trial(env, args, listener, net, actor, mode):
 
         audio = torch.cat(clips, 1)
         pcm = (audio / audio.abs().max().clamp_min(1e-10) * 30000).short().T.cpu().numpy()
-        with wave.open(str(args.out / (mode + ".wav")), "wb") as stream:
-            stream.setparams((4, 2, 16000, 0, "NONE", "NONE"))
-            stream.writeframes(pcm.astype("<i2").tobytes())
+        with wave.open(str(args.out / (mode + ".wav")), "wb") as wav:
+            wav.setparams((4, 2, 16000, 0, "NONE", "NONE"))
+            wav.writeframes(pcm.astype("<i2").tobytes())
     blocked = ~listener.visible[goal, 0]
     torch.save(
         {
@@ -161,6 +181,7 @@ def trial(env, args, listener, net, actor, mode):
         args.out / (mode + ".pt"),
     )
     return {
+        **(stream.metrics() if stream is not None else {}),
         "episodes": n,
         "success": int(success.sum()),
         "resets": int(failed.sum()),
@@ -185,6 +206,8 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--num-envs", type=int, default=48)
     p.add_argument("--steps", type=int, default=1200)
+    p.add_argument("--continuous", action="store_true")
+    p.add_argument("--motor-gain", type=float, default=0.003)
     p.add_argument(
         "--modes",
         nargs="+",
@@ -194,6 +217,23 @@ def main():
     args = p.parse_args()
     if args.out.exists() or min(args.num_envs, args.steps) < 1:
         p.error("Choose a new directory and positive counts")
+    with simulation(args) as env:
+        device = env.unwrapped.device
+        listener = Listening(args.scene, args.device_ir, args.num_envs, device)
+        net = network().to(device).eval()
+        net.load_state_dict(torch.load(args.rooms, map_location=device, weights_only=True))
+        actor = walk_policy(args.walk, device)
+        args.out.mkdir(parents=True)
+        (args.out / "config.json").write_text(json.dumps(vars(args), default=str, indent=2))
+        results = {}
+        for mode in args.modes:
+            results[mode] = trial(env, args, listener, net, actor, mode)
+            print(mode, results[mode], flush=True)
+            (args.out / "metrics.json").write_text(json.dumps(results, indent=2) + "\n")
+
+
+@contextmanager
+def simulation(args):
     import warp as wp
 
     wp.config.enable_backward = False
@@ -213,19 +253,7 @@ def main():
         with launch_simulation(cfg, {"visualizer": ["none"], "device": cfg.sim.device}):
             env = gym.make(name, cfg=cfg)
             try:
-                listener = Listening(args.scene, args.device_ir, args.num_envs, cfg.sim.device)
-                net = network().to(cfg.sim.device).eval()
-                net.load_state_dict(
-                    torch.load(args.rooms, map_location=cfg.sim.device, weights_only=True)
-                )
-                actor = walk_policy(args.walk, cfg.sim.device)
-                args.out.mkdir(parents=True)
-                (args.out / "config.json").write_text(json.dumps(vars(args), default=str, indent=2))
-                results = {}
-                for mode in args.modes:
-                    results[mode] = trial(env, args, listener, net, actor, mode)
-                    print(mode, results[mode], flush=True)
-                    (args.out / "metrics.json").write_text(json.dumps(results, indent=2) + "\n")
+                yield env
             finally:
                 env.close()
 
