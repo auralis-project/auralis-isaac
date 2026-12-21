@@ -30,6 +30,13 @@ def checked(run, mode="trained"):
             raise ValueError("Invalid listening predictions")
         if ((advice[..., -1] < 0) | (advice[..., -1] > 1)).any():
             raise ValueError("Invalid visibility probability")
+    if cfg.get("generalize"):
+        confidence = data["confidence"]
+        if (
+            confidence.shape != (*trace.shape[:2], 3)
+            or not ((confidence >= 0) & (confidence <= 1.00001)).all()
+        ):
+            raise ValueError("Invalid confidence trace")
     labels = data["goal"]
     goal = torch.tensor(meta["emitters"])[labels, :2]
     stopped = trace[:, :, 4].bool().any(0)
@@ -50,7 +57,7 @@ def checked(run, mode="trained"):
     return cfg, data
 
 
-def paired(old, new, active=False):
+def matched(old, new):
     before, a = checked(old)
     after, b = checked(new)
     for key in (
@@ -68,11 +75,17 @@ def paired(old, new, active=False):
             raise ValueError(f"Different {key} for {old} and {new}")
     for key in ("pair", "goal", "initial"):
         torch.testing.assert_close(a[key], b[key])
+    return before, a, after, b
+
+
+def paired(old, new, active=False):
+    before, a, after, b = matched(old, new)
     if (
         bool(before.get("memory")) != active
         or before.get("active")
         or not after.get("memory")
         or bool(after.get("active")) != active
+        or after.get("generalize")
     ):
         raise ValueError("Unexpected baseline or controller")
     # First decision after the two warm-up frames, compared with the start probe.
