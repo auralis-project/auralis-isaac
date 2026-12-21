@@ -13,7 +13,7 @@ pids=()
 rank=0
 for card in "${cards[@]}"; do
     CUDA_VISIBLE_DEVICES="$card" "$PYTHON" -u -m auralis_isaac.g1 \
-        runs/hoa/field.npz runs/g1-device.npz --usd runs/g1/robot.usd \
+        "${FIELD:-runs/hoa/field.npz}" "${DEVICE_IR:-runs/g1-bem.sofa}" --usd runs/g1/robot.usd \
         --num-envs "${ENVS:-2048}" --steps "${STEPS:-50}" --seed "$((42+rank))" \
         --sync "$sync_dir/start" --rank "$rank" --world-size "${#cards[@]}" \
         --record "$OUT/g1-$rank.wav" "$@" >"$OUT/g1-$rank.log" 2>&1 &

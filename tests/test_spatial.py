@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from auralis_isaac.g1 import JointMotors
-from auralis_isaac.spatial import Grid, SpatialSensor, harmonics, rotation
+from auralis_isaac.spatial import Grid, SpatialSensor, harmonics
 
 
 @pytest.fixture
@@ -44,16 +44,10 @@ def scene(tmp_path):
     return field, device
 
 
-def test_interpolation():
+def test_grid_bounds():
     points = np.array(list(itertools.product([0.0, 1.0], repeat=3)))
     grid = Grid(points, points, "cpu")
-    xy = torch.rand(30, 6)
-    xy[0, 0] = 2
-    ids, w, out, bounded = grid.locate(xy)
-    table = torch.tensor(list(itertools.product([0.0, 1.0], repeat=6)))
-    torch.testing.assert_close((table[ids] * w[..., None]).sum(1), bounded)
-    assert out.sum() == 1 and out[0]
-    torch.testing.assert_close(bounded, xy.clamp_max(1))
+    assert grid.outside(torch.tensor([[0.5] * 6, [1.01] * 6])).tolist() == [False, True]
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -78,17 +72,15 @@ def test_convolution_rotation_and_reset(scene, device):
 
 
 def test_rotation_and_motion(scene):
-    sensor = SpatialSensor(*scene, 1, slots=1, block=64)
+    sensor = SpatialSensor(*scene, 1, slots=1, block=192)
     q = torch.tensor([[0.1, 0.2, 0.3, 0.9]])
-    d = torch.nn.functional.normalize(torch.randn(1, 3))
-    matrix = sensor.projection @ harmonics(sensor.directions @ rotation(q))
-    torch.testing.assert_close(
-        harmonics(d) @ matrix[0], harmonics((d[:, None] @ rotation(q))[:, 0])
-    )
     pos = torch.tensor([[2.1, 0.2, 0.4]])
     src = torch.tensor([[[0.3, 0.5, 0.5]]])
-    a, _ = sensor.filters(pos, q, src)
-    b, _ = sensor.filters(pos + 0.00001, q, src + 0.00002)
+    impulse = torch.zeros(1, 1, 192)
+    impulse[..., 0] = 1
+    a = sensor.render(pos, q, src, impulse)
+    sensor.reset()
+    b = sensor.render(pos + 0.00001, q, src + 0.00002, impulse)
     assert 0 < (a - b).abs().mean() < 0.01
 
 
@@ -186,7 +178,12 @@ def test_dense_direct_and_room_tail(scene, backend):
     expected = torch.zeros_like(y)
     expected[0, 2, 96] = 1
     expected[1, 1, 98] = 1
-    expected[:, :, 160] = 0.3
+    # The native decoder is fitted from the same directional IRs used for
+    # direct sound. The late omnidirectional pulse excites its W column.
+    basis = harmonics(torch.tensor(data["directions"]))
+    weights = torch.linalg.pinv(basis)[0]
+    tail = torch.einsum("d,mdt->mt", weights.float(), torch.tensor(response))
+    expected[:, :, 160:] = 0.3 * tail[:, :32].to(backend)
     torch.testing.assert_close(y, expected, atol=1e-4, rtol=1e-4)
 
 

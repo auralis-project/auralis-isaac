@@ -1,6 +1,7 @@
 """Kitless Isaac Lab 3 G1 microphone observations and Newton smoke run."""
 
 import argparse
+import json
 import math
 import time
 from pathlib import Path
@@ -8,7 +9,45 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .spatial import SpatialSensor, harmonics, rotation
+from .assets import device_rate
+from .spatial import SpatialSensor, rotation
+
+
+def motor_stream(sensor, count):
+    """An anechoic unit impulse supplies a direct-only path for moving emitters."""
+    import auralis as au
+
+    # Align one reference pulse to an integer sample beyond the 3 m motor range.
+    # IDW with one node retains the actual moving vector for delay and bearing.
+    delay = math.ceil(3 * sensor.fs / 344)
+    ir = np.zeros((1, 1, delay + 1, 9), dtype=np.float32)
+    # A recorded plane wave needs all nine components for exact subtraction.
+    from auralis.engine.rendering.ir_synthesis import sh_sn3d
+
+    ir[0, 0, delay] = sh_sn3d(np.array([[1.0, 0.0, 0.0]]), 2)[0]
+    room = au.AcousticField(
+        [[delay * 344 / sensor.fs, 0, 0]],
+        [[0.0, 0.0, 0.0]],
+        ir,
+        sensor.fs,
+        344.0,
+        np.empty((0, 4)),
+        {},
+    )
+    return au.AcousticSensor(
+        room,
+        sensor.drtf,
+        batch_size=sensor.count,
+        num_sources=count,
+        device_id=str(sensor.offsets.device),
+        block_size=sensor.block,
+        cuda_graph=sensor.graph,
+        hybrid=True,
+        ambisonic_order=2,
+        direct_window=(1, 2),
+        neighbors=1,
+        crossfade=False,
+    )
 
 
 class JointMotors:
@@ -18,23 +57,17 @@ class JointMotors:
         self.fs = sensor.fs
         self.block = sensor.block
         self.gain = gain
-        self.direct = sensor.direct
-        self.phase = sensor.history.new_zeros(len(sensor.history), count)
+
+        self.phase = sensor.offsets.new_zeros(sensor.count, count)
         self.speed = torch.zeros_like(self.phase)
         self.t = torch.arange(self.block, device=self.phase.device) / self.fs
-        self.memory = sensor.taps + round(self.fs * 3 / 344) + 8
-        self.n = self.block + self.memory
-        self.history = self.phase.new_zeros(len(self.phase), count, self.memory)
-        self.omega = (
-            -2j * math.pi * self.fs / 344 * torch.fft.rfftfreq(self.n, device=self.phase.device)
-        )
-        self.decoder = torch.fft.rfft(
-            torch.fft.irfft(sensor.decoder, n=sensor.n)[..., : sensor.taps], n=self.n
-        )
+        self.stream = motor_stream(sensor, count)
+        self.origin = self.phase.new_zeros(sensor.count, 3)
+        self.identity = self.phase.new_tensor([0, 0, 0, 1]).expand(sensor.count, 4)
 
     def reset(self, ids):
         self.phase[ids] = 0
-        self.history[ids] = 0
+        self.stream.reset(ids)
         self.speed[ids] = 0
 
     def render(self, velocity, relative):
@@ -47,17 +80,8 @@ class JointMotors:
         self.phase.copy_((phase[..., -1]) % (2 * math.pi))
         self.speed.copy_(speed)
         signal = (torch.sin(phase) + 0.25 * torch.sin(2 * phase)) * speed_block * self.gain
-        window = torch.cat((self.history, signal), -1)
-        self.history.copy_(window[..., -self.memory :])
         d = relative.norm(dim=-1, keepdim=True).clamp_min(0.1)
-        x = torch.fft.rfft(window) * torch.exp(self.omega * d) / d
-        if self.direct is not None:
-            filters = torch.fft.rfft(self.direct(relative), n=self.n)
-            out = (x[:, :, None] * filters).sum(1)
-            return torch.fft.irfft(out, n=self.n)[..., -self.block :]
-        field = harmonics(relative / d).transpose(1, 2).to(x.dtype) @ x
-        out = torch.stack([(field * h).sum(1) for h in self.decoder], 1)
-        return torch.fft.irfft(out, n=self.n)[..., -self.block :]
+        return self.stream.step(relative, self.origin, self.identity, signal / d)
 
 
 class MicrophoneFIR:
@@ -67,7 +91,7 @@ class MicrophoneFIR:
         with np.load(path) as data:
             if int(data["fs"]) != sensor.fs:
                 raise ValueError("Calibration and renderer sampling rates differ")
-            fir = sensor.history.new_tensor(data["fir"])
+            fir = sensor.offsets.new_tensor(data["fir"])
         if fir.ndim != 2 or fir.size(0) != sensor.channels or fir.size(1) < 1:
             raise ValueError("Expected FIR taps [channels, samples]")
         if not fir.isfinite().all() or not fir.abs().amax(1).gt(0).all():
@@ -75,7 +99,7 @@ class MicrophoneFIR:
         self.block = sensor.block
         self.n = self.block + fir.size(1) - 1
         self.response = torch.fft.rfft(fir, n=self.n)
-        self.history = fir.new_zeros(len(sensor.history), sensor.channels, fir.size(1) - 1)
+        self.history = fir.new_zeros(sensor.count, sensor.channels, fir.size(1) - 1)
 
     def reset(self, ids):
         self.history[ids] = 0
@@ -110,8 +134,7 @@ class RobotAudio:
         self.head = robot.body_names.index(link)
         self.links = [robot.body_names.index(body) for body, joint in emitters]
         self.joints = [robot.joint_names.index(joint) for body, joint in emitters]
-        with np.load(device_ir) as data:
-            samples = int(data["fs"]) * env.step_dt
+        samples = device_rate(device_ir) * env.step_dt
         if abs(samples - round(samples)) > 1e-5:
             raise ValueError("Control step must contain an integer number of samples")
         self.sensor = SpatialSensor(
@@ -119,7 +142,7 @@ class RobotAudio:
         )
         self.motors = JointMotors(self.sensor, motor_gain, len(emitters)) if emitters else None
         self.mics = MicrophoneFIR(calibration, self.sensor) if calibration else None
-        self.mount = self.sensor.mount if mount is None else self.sensor.history.new_tensor(mount)
+        self.mount = self.sensor.mount if mount is None else self.sensor.offsets.new_tensor(mount)
         self.origin = self.mount.new_tensor(self.sensor.scene.get("robot", [3.5, 3.0, 0.0]))
 
     def reset(self, ids=slice(None)):
@@ -155,6 +178,14 @@ class G1Audio(RobotAudio):
         )
         if self.sensor.channels != 4:
             raise ValueError("G1 policy requires four microphones")
+        if Path(device_ir).suffix.lower() == ".sofa":
+            if (
+                not Path(device_ir).with_suffix(".mount.json").exists()
+                and kwargs.get("mount") is None
+            ):
+                raise ValueError("G1 requires a mount manifest or explicit mount")
+            if list(self.sensor.drtf.names) != ["front", "left", "rear", "right"]:
+                raise ValueError("Expected G1 channel order front, left, rear, right")
 
 
 def balance(robot, action):
@@ -290,6 +321,8 @@ def configure_apartment(cfg, args, directory):
     with np.load(args.field) as field:
         if scene.metadata.get("kind") != "apartment" or fingerprint(scene) != str(
             field["geometry"]
+            if "geometry" in field
+            else json.loads(Path(args.field).with_suffix(".scene.json").read_text()).get("geometry")
         ):
             raise ValueError("The apartment and baked acoustic field must match")
     args.emitter = scene.metadata["source"]

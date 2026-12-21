@@ -26,7 +26,7 @@ def check(field, decoder, reference, device):
             pos = data["receivers"][0]
         expected = np.array([sum(np.convolve(x, h) for x, h in zip(ir, row)) for row in filters])
         sensor.reset()
-        x = sensor.history.new_zeros(1, 1, sensor.block)
+        x = sensor.offsets.new_zeros(1, 1, sensor.block)
         x[:, :, 0] = 1.0
         output = []
         for _ in range((expected.shape[1] + sensor.block - 1) // sensor.block):
@@ -36,7 +36,7 @@ def check(field, decoder, reference, device):
                 x.new_tensor(src[None, None]),
                 x,
             )
-            output.append(y[0].cpu().numpy())
+            output.append(y[0].cpu().numpy().copy())
             x.zero_()
         actual = np.concatenate(output, axis=-1)[:, : expected.shape[1]]
         error = abs(expected - actual).max()

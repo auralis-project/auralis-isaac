@@ -153,8 +153,9 @@ def metrics(data):
     }
 
 
-def run(env, args):
-    task = Task(env, args)
+def run(env, args, *, task=None):
+    if task is None:
+        task = Task(env, args)
     torch.manual_seed(args.seed)
     net = policy().to(task.device)
     opt = torch.optim.Adam(net.parameters(), lr=0.002)
@@ -195,7 +196,7 @@ def evaluate(task, args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--field", default="runs/hoa/field.npz")
-    p.add_argument("--device-ir", default="runs/g1-device.npz")
+    p.add_argument("--device-ir", default="runs/g1-bem.sofa")
     p.add_argument("--calibration", type=Path)
     p.add_argument("--usd", type=Path, default=Path("runs/g1/robot.usd"))
     p.add_argument("--out", type=Path, required=True)

@@ -88,7 +88,9 @@ def test_attach_and_motors(tmp_path, channels):
     result = audio.observe(torch.zeros(1, 1, 3), torch.zeros(1, 1, 320))
     assert result.shape == (1, channels, 320) and result.abs().max() > 0
     audio.reset()
-    assert audio.motors.history.count_nonzero() == 0
+    assert audio.motors.phase.count_nonzero() == 0
+    data.joint_vel.torch.zero_()
+    assert audio.observe(torch.zeros(1, 1, 3), torch.zeros(1, 1, 320)).count_nonzero() == 0
 
 
 def test_cache_follows_acoustic_inputs(tmp_path, monkeypatch):
