@@ -1,0 +1,14 @@
+[package]
+version = "0.1.0"
+title = "Auralis Microphones"
+description = "Listen to USD sources through Auralis."
+category = "Simulation"
+
+[dependencies]
+"omni.usd" = {}
+"omni.physx" = {}
+"omni.timeline" = {}
+"omni.ui" = {}
+
+[[python.module]]
+name = "auralis_kit"
