@@ -1,10 +1,12 @@
 """Stream moving USD sources through Auralis."""
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from math import gcd
 
 import numpy as np
 
+from .motion import Poses
 from .robot import vector
 from .usd import load_usd
 
@@ -45,14 +47,41 @@ class AcousticScene:
     """Bind microphones and WAV sources to a USD stage."""
 
     def __init__(
-        self, stage, *, scope="/", sample_rate=16000, spacing=0.15, mapping=None, exclude=()
+        self,
+        stage,
+        *,
+        scope="/",
+        sample_rate=16000,
+        spacing=0.15,
+        mapping=None,
+        exclude=(),
+        proxy=False,
+        bounds=None,
+        min_size=0.0,
+        cache_size=4,
+        ir_length=0.12,
     ):
-        if stage is None or sample_rate <= 0 or spacing < 0:
+        if (
+            stage is None
+            or not isinstance(sample_rate, int)
+            or sample_rate <= 0
+            or spacing < 0
+            or not np.isfinite(spacing)
+            or ir_length <= 0
+            or cache_size < 0
+        ):
             raise ValueError("Invalid stage, sample rate or spacing")
         self.stage, self.scope = stage, scope
         self.sample_rate, self.spacing = sample_rate, spacing
         self.mapping, self.exclude = mapping, list(exclude)
         self.sources, self.microphones = [], []
+        self.geometry = {"proxy": proxy, "bounds": bounds, "min_size": min_size}
+        self.obstacles = {}
+        self.cache_size = cache_size
+        self.ir_length = ir_length
+        self._fields = OrderedDict()
+        self.array = None
+        self.patterns = []
         self.field = self._room = self._session = None
         self.reset()
 
@@ -71,8 +100,42 @@ class AcousticScene:
             raise ValueError(f"Unknown prim {path}")
         return str(path), vector(offset)
 
-    def add_microphone(self, path, *, offset=(0, 0, 0)):
+    def add_microphone_array(
+        self,
+        path,
+        *,
+        preset="g1",
+        device_ir=None,
+        offset=(0, 0, 0),
+        device="cpu",
+        block=320,
+        calibration=None,
+        electronics=None,
+        seed=0,
+    ):
+        """Attach a DRTF at the array centre."""
+        from .array import Array
+
+        if self.microphones:
+            raise ValueError("Use one array per scene")
+        attachment = self._attach(path, offset)
+        self.array = Array(
+            self.sample_rate, preset, device_ir, device, block, calibration, electronics, seed
+        )
+        self.microphones.append(attachment)
+        return self.array
+
+    def add_obstacle(self, path, *, loss_db=18.0):
+        """Track an oriented bounding box with a specified transmission loss."""
+        if not np.isfinite(loss_db) or loss_db < 0:
+            raise ValueError("Invalid transmission loss")
+        self.obstacles[self._attach(path, (0, 0, 0))[0]] = 10 ** (-loss_db / 20)
+
+    def add_microphone(self, path, *, offset=(0, 0, 0), pattern="omni"):
+        if self.array or pattern not in ("omni", "cardioid", "figure8", "hypercardioid"):
+            raise ValueError("Use separate point microphones with supported patterns")
         self.microphones.append(self._attach(path, offset))
+        self.patterns.append(pattern)
         return len(self.microphones) - 1
 
     def add_source(self, path, *, audio, offset=(0, 0, 0), gain=1.0, loop=True):
@@ -84,51 +147,51 @@ class AcousticScene:
 
     def positions(self, time=None, physics=None):
         """Return source and microphone arrays in metres, Z up."""
-        from pxr import Gf, Usd, UsdGeom, UsdPhysics
-
-        unit = UsdGeom.GetStageMetersPerUnit(self.stage)
-        y_up = UsdGeom.GetStageUpAxis(self.stage) == "Y"
-        cache = UsdGeom.XformCache(Usd.TimeCode.Default() if time is None else Usd.TimeCode(time))
-
-        def position(path, offset):
-            prim = self.stage.GetPrimAtPath(path)
-            if not prim:
-                raise ValueError(f"Detached prim {path}")
-            mat = cache.GetLocalToWorldTransform(prim)
-            if physics is not None:
-                body = prim
-                while body and not body.HasAPI(UsdPhysics.RigidBodyAPI):
-                    body = body.GetParent()
-                if body:
-                    pose = physics.get_rigidbody_transformation(str(body.GetPath()))
-                    if pose["ret_val"]:
-                        q = pose["rotation"]
-                        world = Gf.Matrix4d(1).SetRotate(Gf.Quatd(float(q[3]), Gf.Vec3d(*q[:3])))
-                        world.SetTranslateOnly(Gf.Vec3d(*pose["position"]))
-                        mat = mat * cache.GetLocalToWorldTransform(body).GetInverse() * world
-            p = np.asarray(mat.ExtractTranslation()) * unit + offset @ np.asarray(
-                mat.ExtractRotationMatrix().GetOrthonormalized()
-            )
-            return p[[0, 2, 1]] * [1, -1, 1] if y_up else p
-
+        poses = Poses(self.stage, time, physics)
         if not self.sources or not self.microphones:
             raise ValueError("Attach at least one source and microphone")
-        return (
-            np.array([position(s.path, s.offset) for s in self.sources]),
-            np.array([position(*m) for m in self.microphones]),
-        )
+        src = np.array([poses.pose(s.path, s.offset)[0] for s in self.sources])
+        frames = [poses.pose(*m) for m in self.microphones]
+        mic = np.array([p for p, r in frames])
+        self.rotations = np.array([r for p, r in frames])
+        self.transmission = np.ones((len(src), len(mic)))
+        for path, gain in self.obstacles.items():
+            self.transmission[poses.blocked(path, src, mic)] *= gain
+        self.last_positions = (src, mic)
+        return src, mic
 
     def reset(self):
+        if self.array:
+            self.array.reset()
+        self._loss = None
         self.cursor = 0
         self._fraction = 0.0
         self._previous = self._history = None
-        self.waveform = np.empty((len(self.microphones), 0), np.float32)
+        self.waveform = np.empty(
+            (self.array.channels if self.array else len(self.microphones), 0), np.float32
+        )
 
     def rebuild(self):
         """Invalidate static geometry and the acoustic field."""
         if self._session:
             raise RuntimeError("Stop before rebuilding")
         self.field = self._room = None
+        self._fields.clear()
+        if self.array:
+            self.array.stream = None
+        self.reset()
+
+    def load_field(self, path):
+        """Use a native field baked for this stage."""
+        import auralis as au
+
+        if self._session:
+            raise RuntimeError("Stop before replacing the field")
+        field = au.AcousticField.load(path)
+        if field.sample_rate != self.sample_rate:
+            raise ValueError("Incompatible field sample rate")
+        self.field = field
+        self._anchors = None
         self.reset()
 
     def bake(self, sources, receivers):
@@ -136,6 +199,7 @@ class AcousticScene:
         if self._session:
             raise RuntimeError("Stop before baking")
         self._bake(sources, receivers, True)
+        self.reset()
 
     def prepare(self):
         """Build the initial field before starting physics."""
@@ -146,17 +210,38 @@ class AcousticScene:
         import auralis as au
 
         if self._room is None:
-            omit = self.exclude + [m[0] for m in self.microphones] + [s.path for s in self.sources]
+            omit = (
+                self.exclude
+                + list(self.obstacles)
+                + [m[0] for m in self.microphones]
+                + [s.path for s in self.sources]
+            )
             self._room = load_usd(
-                self.stage, scope=self.scope, exclude=omit, mapping=self.mapping, static_only=True
+                self.stage,
+                scope=self.scope,
+                exclude=omit,
+                mapping=self.mapping,
+                static_only=True,
+                **self.geometry,
             ).room()
         s, r = (np.unique(np.asarray(v, float), axis=0) for v in (sources, receivers))
+        anchors = None if fixed else np.vstack((sources, receivers))
+        if any(
+            v.ndim != 2 or v.shape[1] != 3 or not len(v) or not np.isfinite(v).all() for v in (s, r)
+        ):
+            raise ValueError("Expected nonempty XYZ grids")
+        key = (s.shape, s.tobytes(), r.shape, r.tobytes())
+        if key in self._fields:
+            self._anchors = anchors
+            self.field = self._fields[key]
+            self._fields.move_to_end(key)
+            return
         sim = au.Simulation(
             self._room,
             [au.Source(s[0], name="source")],
             [au.Receiver(r[0], name="mic")],
             mode="advanced",
-            ir_length=0.12,
+            ir_length=self.ir_length,
             ambisonic_order=2,
             engine={
                 "fs": self.sample_rate,
@@ -172,13 +257,15 @@ class AcousticScene:
         field = sim.bake_field(s, r, ambisonic_order=2)
         if field.sample_rate != self.sample_rate or not np.isfinite(field.responses).all():
             raise ValueError("Invalid Auralis field")
+        self._anchors = anchors
         self.field = field
-        self._anchors = None if fixed else np.vstack((sources, receivers))
+        if self.cache_size > 0:
+            self._fields[key] = field
+            if len(self._fields) > self.cache_size:
+                self._fields.popitem(last=False)
 
     def step(self, dt, *, time=None, physics=None):
         """Advance by simulation seconds. Return channels by samples."""
-        from scipy.signal import fftconvolve
-
         if not np.isfinite(dt) or dt < 0:
             raise ValueError("Invalid simulation step")
         total = self._fraction + dt * self.sample_rate
@@ -192,10 +279,39 @@ class AcousticScene:
             and np.linalg.norm(np.vstack((src, mic)) - self._anchors, axis=1).max() > self.spacing
         ):
             self._bake(src, mic, False)
+        dry = np.stack([s.samples(self.cursor, n) for s in self.sources])
+        if self.array:
+            from scipy.spatial.transform import Rotation
+
+            loss = self.transmission[:, 0]
+            prev = self._loss if self._loss is not None else loss
+            dry *= np.linspace(prev, loss, n, axis=1)
+            q = Rotation.from_matrix(self.rotations[0]).as_quat()
+            out = self.array.render(self.field, src, mic[0], q, dry)
+            self._loss = loss
+        else:
+            out = self._points(src, mic, dry, n)
+        self.cursor += n
+        self._fraction = total - n
+        self.waveform = out
+        return out
+
+    def _points(self, src, mic, dry, n):
+        from scipy.signal import fftconvolve
+
         ir = np.asarray([[self.field.response(s, m)[:, 0] for m in mic] for s in src], np.float32)
         if self._history is None:
             self._history = np.zeros((len(src), ir.shape[-1] - 1), np.float32)
-        dry = np.stack([s.samples(self.cursor, n) for s in self.sources])
+        direction = src[:, None] - mic[None]
+        direction /= np.maximum(np.linalg.norm(direction, axis=-1, keepdims=True), 1.0e-9)
+        cosine = (direction * self.rotations[None, :, :, 0]).sum(-1)
+        alpha = np.array(
+            [
+                {"omni": 0, "cardioid": 0.5, "figure8": 1, "hypercardioid": 0.75}[p]
+                for p in self.patterns
+            ]
+        )
+        ir *= ((1 - alpha + alpha * cosine) * self.transmission)[..., None]
         x = np.concatenate((self._history, dry), axis=1)
 
         def render(h):
@@ -206,9 +322,6 @@ class AcousticScene:
             out += (render(self._previous) - out) * np.linspace(1, 0, n, dtype=np.float32)
         self._history = x[:, n:].copy()
         self._previous = ir
-        self.cursor += n
-        self._fraction = total - n
-        self.waveform = out
         return out
 
     def start(self, callback=None):
