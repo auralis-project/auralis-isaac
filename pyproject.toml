@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auralis-isaac"
-version = "0.1.0"
+version = "0.2.0"
 description = "Microphone arrays for Isaac Sim and Isaac Lab."
 requires-python = ">=3.10"
 dependencies = [
@@ -34,3 +34,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.setuptools.data-files]
+"share/auralis-isaac/exts/auralis.isaac/config" = ["exts/auralis.isaac/config/extension.toml"]
+"share/auralis-isaac/exts/auralis.isaac/auralis_kit" = ["exts/auralis.isaac/auralis_kit/*.py"]

@@ -10,14 +10,16 @@ enable **Auralis Microphones**. For playback install `.[playback]` and PortAudio
 from auralis_isaac import AcousticScene
 
 scene = AcousticScene.from_stage(scope="/World/Room")
-scene.add_microphone("/World/G1/head_link")
+scene.add_microphone_array("/World/G1/head_link", preset="g1")
 scene.add_source("/World/Forklift", audio="engine.wav")
 scene.start()
 ```
 
+The G1 preset uses a rigid sphere. Pass `device_ir="g1.sofa"` for a measured or simulated array.
 Play the timeline, read `scene.waveform` and call `scene.stop()` when done.
 
-- [Live audio, Isaac Lab and warehouse demo](examples/README.md)
+- [Examples](examples/README.md)
 - [Build a microphone array from a URDF](examples/sphere.py)
+- [PhysX demo and sensor benchmarks](benchmarks/README.md)
 
 Outside Kit, install `.[test]` and run `python -m pytest`.
