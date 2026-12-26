@@ -1,4 +1,4 @@
-"""Bake second-order ACN/SN3D fields on regular source and receiver grids."""
+"""Bake spatial impulse responses."""
 
 import argparse
 import hashlib

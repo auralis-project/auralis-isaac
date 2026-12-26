@@ -1,4 +1,4 @@
-"""Bake a horizontal microphone grid with Auralis."""
+"""Bake a planar microphone grid."""
 
 import argparse
 from pathlib import Path

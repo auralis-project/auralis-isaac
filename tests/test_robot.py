@@ -114,6 +114,7 @@ def test_cache_follows_acoustic_inputs(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(device, "measure", measure)
     robot = sphere()
+    robot.set_material("rigid", 0.001, 0)
     first = robot.bake(tmp_path)
     assert robot.bake(tmp_path, workers=2) == first
     robot.add_motor("head", "neck")

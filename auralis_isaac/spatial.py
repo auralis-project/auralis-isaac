@@ -1,4 +1,4 @@
-"""Moving source and receiver convolution with second-order Auralis room and device fields."""
+"""Render moving sources and microphones."""
 
 import math
 

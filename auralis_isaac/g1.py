@@ -1,9 +1,6 @@
-"""Kitless Isaac Lab 3 G1 microphone observations and Newton smoke run."""
+"""Attach microphones to Isaac Lab robots."""
 
-import argparse
-import json
 import math
-import time
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +11,7 @@ from .spatial import SpatialSensor, rotation
 
 
 def motor_stream(sensor, count):
-    """An anechoic unit impulse supplies a direct-only path for moving emitters."""
+    """Render direct sound from moving motors."""
     import auralis as au
 
     # Align one reference pulse to an integer sample beyond the 3 m motor range.
@@ -85,7 +82,7 @@ class JointMotors:
 
 
 class MicrophoneFIR:
-    """Optional causal transducer/electronics responses, after acoustic mixing."""
+    """Filter each microphone after mixing."""
 
     def __init__(self, path, sensor):
         with np.load(path) as data:
@@ -112,7 +109,7 @@ class MicrophoneFIR:
 
 
 class RobotAudio:
-    """Attach the array to one moving link. Inputs are in each acoustic room's local frame."""
+    """Render room-local sources on a moving link."""
 
     def __init__(
         self,
@@ -178,7 +175,7 @@ class G1Audio(RobotAudio):
             env, field, device_ir, *args, link="head_link", emitters=emitters, **kwargs
         )
         if self.sensor.channels != 4:
-            raise ValueError("G1 policy requires four microphones")
+            raise ValueError("G1 requires four microphones")
         if Path(device_ir).suffix.lower() == ".sofa":
             if (
                 not Path(device_ir).with_suffix(".mount.json").exists()
@@ -187,227 +184,3 @@ class G1Audio(RobotAudio):
                 raise ValueError("G1 requires a mount manifest or explicit mount")
             if list(self.sensor.drtf.names) != ["front", "left", "rear", "right"]:
                 raise ValueError("Expected G1 channel order front, left, rear, right")
-
-
-def balance(robot, action):
-    """Keep the projected centre of mass near the midpoint of the ankles."""
-    data = robot.data
-    feet = [robot.body_names.index(side + "_ankle_roll_link") for side in ("left", "right")]
-    centre = data.body_link_pos_w.torch[:, feet].mean(1)
-    mass = data.body_mass.torch.reshape(len(action), -1, 1)
-    weights = mass / mass.sum(1, keepdim=True)
-    offset = ((data.body_com_pos_w.torch - centre[:, None]) * weights).sum(1)
-    speed = (data.body_com_lin_vel_w.torch * weights).sum(1)
-    horizontal = 14 * offset[:, :2] + 3.2 * speed[:, :2]
-    axes = rotation(data.root_link_quat_w.torch)[:, :2, :2]
-    torque = (horizontal[:, None] @ axes).squeeze(1)
-    pitch = (torque[:, 0] - 0.2).clamp(-0.85, 0.85)
-    roll = (-torque[:, 1]).clamp(-0.4, 0.4)
-    for side in ("left", "right"):
-        action[:, robot.joint_names.index(side + "_ankle_pitch_joint")] = pitch * 2
-        action[:, robot.joint_names.index(side + "_ankle_roll_joint")] = roll * 2
-
-
-def trial(env, args):
-    from .lab import AcousticG1
-
-    base = env.unwrapped
-    robot = base.scene["robot"]
-    print("G1", base.num_envs, base.step_dt, len(robot.joint_names), flush=True)
-    action = torch.zeros(env.action_space.shape, device=base.device)
-    dry = action.new_empty(args.num_envs, 2, round(16000 * base.step_dt))
-    sources = dry.new_tensor([[1.25, 2.4, 1.3], [1.8, 3.8, 1.65]]).repeat(args.num_envs, 1, 1)
-    if args.apartment:
-        sources[:] = dry.new_tensor(args.emitter)
-        sources[:, 1, 1] += 0.1
-    centre_x = sources[:, 0, 0].clone()
-
-    offset = torch.arange(dry.size(-1), device=base.device)
-
-    def signal(clock, block):
-        sources[:, 0, 0] = centre_x + (0.1 if args.apartment else 0.2) * torch.sin(
-            2 * math.pi * clock / 16000
-        )
-        t = (clock[:, None] + offset) / 16000
-        # A sweeping beacon moves independently of a quieter stationary broadband source.
-        dry[:, 0] = torch.sin(2 * math.pi * 740 * t + 90 * torch.sin(2 * math.pi * 3 * t))
-        dry[:, 1].normal_(std=0.12)
-        return sources, dry
-
-    env = AcousticG1(
-        env,
-        args.field,
-        args.device_ir,
-        signal,
-        motor_gain=args.motor_gain,
-        calibration=args.calibration,
-    )
-    audio = env.audio
-    sensor = audio.sensor
-    obs, _ = env.reset()
-    assert obs["microphones"].shape == env.observation_space["microphones"].shape
-    recording = []
-    bounds = []
-    resets = dry.new_zeros(())
-    clipped = dry.new_zeros(())
-    total = dry.new_zeros(())
-    motors = dry.new_zeros(())
-    initial = robot.data.joint_pos.torch.clone()
-    with torch.inference_mode():
-        for i in range(args.steps + 5):
-            if i == 5:
-                torch.cuda.synchronize()
-                if args.sync:
-                    torch.distributed.barrier()
-                start = time.perf_counter()
-            if not args.passive:
-                balance(robot, action)
-            obs, _, terminated, truncated, _ = env.step(action)
-            bounds.append(audio.mic_positions.mean(1))
-            resets += (terminated | truncated).sum()
-            if args.record:
-                recording.append(obs["microphones"][0].clone())
-            total += obs["microphones"].square().mean()
-            motors += audio.motor_audio.square().mean()
-            clipped += sensor.outside.any(-1).float().mean()
-    torch.cuda.synchronize()
-    elapsed = time.perf_counter() - start
-    if recording:
-        import wave
-
-        samples = torch.cat(recording, dim=-1).T
-        with wave.open(args.record, "wb") as stream:
-            stream.setparams((4, 2, sensor.fs, 0, "NONE", "NONE"))
-            stream.writeframes(
-                (samples * 30000 / samples.abs().amax().clamp_min(1e-8))
-                .short()
-                .cpu()
-                .numpy()
-                .astype("<i2")
-                .tobytes()
-            )
-    delta = (robot.data.joint_pos.torch - initial).abs().max().item()
-    locations = torch.cat(bounds)
-    if not (torch.isfinite(total) and total > 0 and delta > 0):
-        raise RuntimeError("Invalid physics or audio")
-    print(
-        "RESULT",
-        {
-            "envs": args.num_envs,
-            "steps": args.steps,
-            "shape": list(obs["microphones"].shape),
-            "step_ms": elapsed * 1000 / args.steps,
-            "joint_delta": delta,
-            "minimum_xyz": locations.amin(0).tolist(),
-            "maximum_xyz": locations.amax(0).tolist(),
-            "audio_rms": (total / (args.steps + 5)).sqrt().item(),
-            "motor_rms": (motors / (args.steps + 5)).sqrt().item(),
-            "clipped_fraction": clipped.item() / (args.steps + 5),
-            "resets": int(resets.item()),
-            "peak_gib": torch.cuda.max_memory_allocated() / 2**30,
-        },
-        flush=True,
-    )
-
-
-def configure_apartment(cfg, args, directory):
-    import numpy as np
-    from isaaclab.assets import AssetBaseCfg
-    from isaaclab.sim import UsdFileCfg
-
-    from .field import fingerprint
-    from .usd import load_usd
-
-    scene = load_usd(args.apartment)
-    with np.load(args.field) as field:
-        if scene.metadata.get("kind") != "apartment" or fingerprint(scene) != str(
-            field["geometry"]
-            if "geometry" in field
-            else json.loads(Path(args.field).with_suffix(".scene.json").read_text()).get("geometry")
-        ):
-            raise ValueError("The apartment and baked acoustic field must match")
-    args.emitter = scene.metadata["source"]
-    start = scene.metadata["robot"]
-    # The velocity task already supplies the ground plane.
-    scene.parts = [p for p in scene.parts if p.name != "shell_floor"]
-    collision = Path(directory) / "collisions.usdc"
-    scene.save(collision)
-    cfg.sim.physics.solver_cfg.nconmax = 48
-    cfg.sim.physics.solver_cfg.njmax = 192
-    cfg.events.reset_base.params["pose_range"] = {"yaw": (-math.pi, math.pi)}
-    cfg.scene.env_spacing = max(scene.metadata["size"]) * 2 + 1
-    cfg.scene.apartment = AssetBaseCfg(
-        prim_path="{ENV_REGEX_NS}/Apartment",
-        spawn=UsdFileCfg(usd_path=str(collision)),
-        init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(-x for x in start)),
-    )
-
-
-def main():
-    from tempfile import TemporaryDirectory
-
-    with TemporaryDirectory() as directory:
-        run(directory)
-
-
-def run(directory):
-    import warp as wp
-
-    wp.config.enable_backward = False
-    import gymnasium as gym
-    from isaaclab.app import launch_simulation
-    from isaaclab_tasks.utils import resolve_task_config
-
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("field")
-    p.add_argument("device_ir")
-    p.add_argument("--num-envs", type=int, default=8)
-    p.add_argument("--steps", type=int, default=10)
-    p.add_argument("--motor-gain", type=float, default=0.003)
-    p.add_argument("--calibration", type=Path)
-    p.add_argument("--record")
-    p.add_argument("--passive", action="store_true", help="Disable ankle corrections")
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--usd")
-    p.add_argument("--apartment", type=Path)
-    p.add_argument(
-        "--random-velocity",
-        action="store_true",
-        help="Keep the task's randomized initial velocities",
-    )
-    p.add_argument("--sync", type=Path)
-    p.add_argument("--rank", type=int, default=0)
-    p.add_argument("--world-size", type=int, default=1)
-    args = p.parse_args()
-    if args.steps < 1 or args.num_envs < 1:
-        p.error("Expected positive step and environment counts")
-    task = "Isaac-Velocity-Flat-G1"
-    cfg, _ = resolve_task_config(task, "", overrides=[])
-    cfg.scene.num_envs = args.num_envs
-    cfg.sim.device = "cuda:0"
-    cfg.seed = args.seed
-    if not args.random_velocity:
-        cfg.events.reset_base.params["velocity_range"] = {}
-    if args.usd:
-        cfg.scene.robot.spawn.usd_path = str(Path(args.usd).resolve(strict=True))
-    if args.apartment:
-        configure_apartment(cfg, args, directory)
-    if args.sync:
-        torch.distributed.init_process_group(
-            "gloo",
-            init_method=args.sync.resolve().as_uri(),
-            rank=args.rank,
-            world_size=args.world_size,
-        )
-    with launch_simulation(cfg, {"visualizer": ["none"], "device": cfg.sim.device}):
-        env = gym.make(task, cfg=cfg)
-        try:
-            trial(env, args)
-        finally:
-            env.close()
-            if args.sync:
-                torch.distributed.destroy_process_group()
-
-
-if __name__ == "__main__":
-    main()

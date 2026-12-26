@@ -1,4 +1,4 @@
-"""Measure reciprocal microphone responses using Auralis."""
+"""Bake microphone responses with Auralis."""
 
 import argparse
 from pathlib import Path

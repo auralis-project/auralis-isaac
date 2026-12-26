@@ -1,4 +1,4 @@
-"""Batched microphone rendering for planar robots."""
+"""Render planar microphone arrays."""
 
 import math
 
@@ -7,7 +7,7 @@ import torch
 
 
 class Microphones:
-    """One shared static field. Each row owns an independent dry signal history."""
+    """Render a static field with per-robot signal history."""
 
     def __init__(self, path, count, device="cpu", block=1600):
         with np.load(path, allow_pickle=False) as data:
@@ -30,7 +30,7 @@ class Microphones:
             self.history[ids] = 0
 
     def locate(self, xy, yaw):
-        """Map local metres and counterclockwise radians to the closest measured pose."""
+        """Find the closest pose in metres and radians."""
         if xy.shape != (len(self.history), 2) or yaw.shape != (len(xy),):
             raise ValueError("Expected xy [N,2] and yaw [N]")
         cells = ((xy[:, None] - self.points[None, :, :2]) ** 2).sum(-1).argmin(-1)
@@ -38,7 +38,7 @@ class Microphones:
         return cells, turns
 
     def render(self, xy, yaw, dry):
-        """Return [N,4,block] in front, left, back, right order. No channel normalization."""
+        """Return front, left, rear and right channels."""
         if dry.shape != (len(self.history), self.block):
             raise ValueError("Expected one mono audio block per environment")
         cells, turns = self.locate(xy, yaw)

@@ -1,4 +1,4 @@
-"""Gymnasium wrapper for the vectorized Isaac Lab 3 G1 task."""
+"""Add microphone observations to Isaac Lab."""
 
 import gymnasium as gym
 import numpy as np
@@ -8,11 +8,7 @@ from .g1 import G1Audio, RobotAudio
 
 
 class AcousticEnv(gym.Wrapper):
-    """Add microphone blocks to observations with Isaac Lab same-step auto-reset.
-
-    The signal callback receives the per-environment sample clock and block size.
-    It returns room-space positions [N,S,3] and dry samples [N,S,T].
-    """
+    """Add audio blocks and reset their clocks with each environment."""
 
     sensor_type = RobotAudio
 

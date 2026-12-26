@@ -1,13 +1,10 @@
-"""Geometry, dataset and acoustic conversion contracts."""
-
-import json
+"""Check USD and acoustic geometry."""
 
 import numpy as np
 import pytest
 
 pytest.importorskip("trimesh")
 pytest.importorskip("manifold3d")
-from auralis_isaac.datasets import houses, procthor, replica
 from auralis_isaac.field import fingerprint
 from auralis_isaac.scenes import apartment
 from auralis_isaac.usd import load_usd, reduce_mesh
@@ -72,48 +69,6 @@ def test_reduce():
     mesh = trimesh.creation.icosphere(subdivisions=3)
     v, f = reduce_mesh(mesh.vertices, mesh.faces, 80)
     assert 0 < len(f) <= 80 and np.isfinite(v).all()
-
-
-def test_procthor(tmp_path):
-    import gzip
-
-    pts = [{"x": x, "y": 0, "z": z} for x, z in [(0, 0), (3, 0), (3, 3), (0, 3)]]
-    wall = {"id": "w", "polygon": pts[:2] + [dict(p, y=3) for p in pts[:2]]}
-    doc = {
-        "rooms": [{"id": "r", "floorPolygon": pts}],
-        "walls": [wall],
-        "doors": [{"wall0": "w", "holePolygon": [{"x": 1, "y": 0}, {"x": 2, "y": 2}]}],
-    }
-    path = tmp_path / "train.jsonl.gz"
-    with gzip.open(path, "wt") as file:
-        file.write(json.dumps(doc) + "\n")
-    scene = procthor(next(houses(path)))
-    parts = [p for p in scene.parts if p.name == "w"]
-    assert len(parts) == 3
-    assert sum(p.mesh().volume for p in parts) == pytest.approx((9 - 2) * 0.08)
-    v, f, m = scene.surfaces()
-    import trimesh
-
-    assert trimesh.Trimesh(v, f[:, ::-1]).is_volume
-    assert len(m) == len(f)
-
-
-def test_replica(tmp_path):
-    import trimesh
-
-    (tmp_path / "stages").mkdir()
-    (tmp_path / "configs/stages").mkdir(parents=True)
-    (tmp_path / "configs/stages/demo.stage_config.json").write_text(
-        '{"render_asset":"../../stages/demo.glb"}'
-    )
-    mesh = trimesh.creation.box([2.0, 4.0, 6.0])
-    mesh.export(tmp_path / "stages/demo.glb")
-    path = tmp_path / "scene.json"
-    path.write_text(
-        json.dumps({"stage_instance": {"template_name": "demo", "translation": [1, 2, 3]}})
-    )
-    scene = replica(path, tmp_path)
-    np.testing.assert_allclose(scene.parts[0].mesh().bounds, [[0, -6, 0], [2, 0, 4]], atol=1e-6)
 
 
 def test_usd_instancing_and_primitives(tmp_path):

@@ -1,4 +1,4 @@
-"""Static room geometry in metres, Z up, shared by USD, Newton and Auralis."""
+"""Build acoustic scenes in metres, Z up."""
 
 import json
 from dataclasses import dataclass, field
@@ -44,7 +44,7 @@ class Scene:
         self.parts.append(Part(name, material, bounds))
 
     def surfaces(self):
-        """Cut solid furniture and partitions out of the air for procedural interiors."""
+        """Subtract solid objects from the room."""
         if self.metadata.get("kind") == "procthor":
             return self._house_air()
         if self.metadata.get("kind") == "apartment":
@@ -81,7 +81,7 @@ class Scene:
         return np.vstack(vertices), np.vstack(faces), np.asarray(labels)
 
     def _house_air(self):
-        """Union floor footprints, then subtract partitions and furniture in one pass."""
+        """Merge floors and subtract obstacles."""
         import manifold3d as md
 
         materials = {}
@@ -124,7 +124,7 @@ class Scene:
         return au.Room(vertices, faces, ids, names, {str(n): str(n) for n in names})
 
     def save(self, path):
-        """Write collision geometry with explicit acoustic presets and a metadata sidecar."""
+        """Save USD geometry and acoustic metadata."""
         from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
         path = Path(path)
@@ -164,7 +164,7 @@ class Scene:
 
 
 def apartment(seed=0, area=None, doors="open"):
-    """Build four furnished rooms along a central passage with independent doors."""
+    """Build a four-room apartment."""
     rng = np.random.default_rng(seed)
     area = float(area if area is not None else rng.uniform(20, 150))
     if not 20 <= area <= 150 or doors not in ("open", "closed", "random"):

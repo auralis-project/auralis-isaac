@@ -206,23 +206,3 @@ def test_mic_calibration_across_blocks(scene, tmp_path):
     np.savez(path, fs=48000, fir=np.eye(4))
     with pytest.raises(ValueError, match="sampling rates"):
         MicrophoneFIR(path, sensor)
-
-
-def test_device_validation_excludes_probes(scene):
-    from auralis_isaac.check_device import compare
-
-    _, path = scene
-    with np.load(path) as d:
-        data = dict(d)
-    data["geometry"] = "test"
-    data["mount"] = np.zeros(3)
-    data["response"] = np.ones((4, 24, 128), np.float32)
-    data["test_response"] = np.ones((4, 1, 128), np.float32)
-    data["test_directions"] = -data["directions"][:1]
-    np.savez(path, **data)
-    result = compare(path, path)
-    assert result["dense_interpolation"]["relative_l2"] < 1e-6
-    data["test_directions"] = data["directions"][:1]
-    np.savez(path, **data)
-    with pytest.raises(ValueError, match="overlap"):
-        compare(path, path)

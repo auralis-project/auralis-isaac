@@ -1,4 +1,4 @@
-"""Read static USD geometry and map visual materials to Auralis presets."""
+"""Import USD geometry and acoustic materials."""
 
 import json
 import warnings

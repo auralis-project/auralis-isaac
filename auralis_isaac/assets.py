@@ -1,4 +1,4 @@
-"""Translate Isaac coordinates and historical archives into native Auralis assets."""
+"""Load and bake Auralis assets."""
 
 import json
 from pathlib import Path

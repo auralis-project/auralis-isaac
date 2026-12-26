@@ -1,4 +1,4 @@
-"""Bake rigid microphone arrays from robot assets and attach them in Isaac Lab."""
+"""Define a microphone array on a USD or URDF robot."""
 
 import hashlib
 import json
@@ -114,7 +114,7 @@ def usd_parts(path, limit):
 
 
 class AcousticRobot:
-    """One rigid array, in metres relative to a named link at its reference pose."""
+    """A rigid array in link-local metres."""
 
     def __init__(self, frames, parts):
         self.frames = frames
