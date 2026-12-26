@@ -171,11 +171,7 @@ def interactive(app, timeline, replay, threshold, trigger):
 
 
 def run(args):
-    import subprocess
-
-    import numpy as np
     import omni.kit.app
-    import omni.replicator.core as rep
     import omni.usd
 
     app = omni.kit.app.get_app()
@@ -195,6 +191,15 @@ def run(args):
     timeline.pause()
     if not args.headless:
         return interactive(app, timeline, replay, args.threshold, trigger)
+    movie(app, timeline, args.output, 250)
+
+
+def movie(app, timeline, output, frames):
+    import subprocess
+
+    import numpy as np
+    import omni.replicator.core as rep
+
     product = rep.create.render_product("/World/Follow", (1920, 1080))
     rgb = rep.AnnotatorRegistry.get_annotator("rgb")
     rgb.attach([product])
@@ -215,7 +220,7 @@ def run(args):
         "-i",
         "-",
         "-i",
-        str(args.output / "microphones.wav"),
+        str(output / "microphones.wav"),
         "-c:v",
         "libx264",
         "-threads",
@@ -228,10 +233,10 @@ def run(args):
         "aac",
         "-movflags",
         "+faststart",
-        str(args.output / "warehouse.mp4"),
+        str(output / "warehouse.mp4"),
     ]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as writer:
-        for i in range(0, 250, 2):
+        for i in range(0, frames, 2):
             timeline.set_current_time(i / 50)
             for _ in range(30 if i == 0 else 5):
                 app.update()
