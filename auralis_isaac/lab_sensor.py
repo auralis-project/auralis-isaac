@@ -41,6 +41,8 @@ class Microphone(SensorBase):
             link=cfg.link,
             emitters=cfg.emitters,
             calibration=cfg.calibration,
+            neighbors=cfg.neighbors,
+            ambisonic_order=cfg.ambisonic_order,
         )
         sensor = self._audio.sensor
         self._data = MicrophoneData(
@@ -93,5 +95,7 @@ class MicrophoneCfg(SensorBaseCfg):
     link: str = MISSING
     asset: str = "robot"
     slots: int = 1
+    neighbors: int | None = None
+    ambisonic_order: int = 2
     emitters: tuple = ()
     calibration: str | None = None

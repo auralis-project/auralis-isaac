@@ -125,6 +125,7 @@ class RobotAudio:
         emitters=(),
         asset="robot",
         neighbors=None,
+        ambisonic_order=2,
     ):
         self.scene = env.scene
         self.asset = asset
@@ -136,7 +137,14 @@ class RobotAudio:
         if abs(samples - round(samples)) > 1e-5:
             raise ValueError("Control step must contain an integer number of samples")
         self.sensor = SpatialSensor(
-            field, device_ir, env.num_envs, slots, round(samples), env.device, neighbors=neighbors
+            field,
+            device_ir,
+            env.num_envs,
+            slots,
+            round(samples),
+            env.device,
+            neighbors=neighbors,
+            ambisonic_order=ambisonic_order,
         )
         self.motors = JointMotors(self.sensor, motor_gain, len(emitters)) if emitters else None
         self.mics = MicrophoneFIR(calibration, self.sensor) if calibration else None
