@@ -1,5 +1,17 @@
 # Auralis Isaac
 
-Audio navigation for robots using [Auralis](https://github.com/auralis-project/auralis) and PyTorch.
+Microphone arrays for Isaac Sim and Isaac Lab, powered by [Auralis](https://github.com/auralis-project/auralis).
 
-The [Unitree G1 example](docs/g1.md) adds four virtual microphones to Isaac Lab and Newton in [furnished apartments](docs/scenes.md). A separate planar demo learns to locate a sound and stop near its source.
+In a Python environment with Auralis and Isaac Lab installed, run
+
+```sh
+python -m pip install -e .
+python -m examples.sphere
+```
+
+[The example](examples/sphere.py) builds a two-channel array from a URDF.
+For a USD robot, use `AcousticRobot.from_usd(path)`. Attach a baked array
+with `robot.attach(env, field)` and call `observe(positions, samples)`
+with room-local positions in metres and dry audio blocks.
+
+For tests outside Isaac Sim, install `.[test]` and run `python -m pytest`.
