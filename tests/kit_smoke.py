@@ -76,7 +76,11 @@ def run(root):
         assert panel.writer is not None, panel.status.text
         for _ in range(6):
             app.update()
+        path = panel.monitor.path
+        assert stage.GetPrimAtPath(path + "/Direct").GetAttribute("points").Get()
+        assert panel.meter.as_float > 0
         panel.stop()
+        assert not stage.GetPrimAtPath(path)
         timeline.stop()
         rate, samples = read(root / "output.wav")
         assert rate == 16000 and samples.any()
