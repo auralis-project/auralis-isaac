@@ -12,6 +12,10 @@ from auralis_isaac.spatial import Grid, SpatialSensor, harmonics
 
 @pytest.fixture
 def scene(tmp_path):
+    return make_scene(tmp_path)
+
+
+def make_scene(tmp_path):
     field = tmp_path / "field.npz"
     device = tmp_path / "device.npz"
     src = np.array(list(itertools.product([0.0, 1.0], repeat=3)))
