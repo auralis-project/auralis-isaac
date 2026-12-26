@@ -46,12 +46,12 @@ def reduce_mesh(vertices, faces, limit):
 
 
 def triangles(vertices, counts, indices, holes):
-    import mapbox_earcut
-
     if sum(counts) != len(indices) or np.any(indices < 0) or np.any(indices >= len(vertices)):
         raise ValueError("Invalid polygon indices")
     if np.all(counts == 3) and not holes:
         return indices.reshape(-1, 3), np.arange(len(counts))
+    import mapbox_earcut
+
     out, ids = [], []
     offset = 0
     for i, n in enumerate(counts):
@@ -74,17 +74,32 @@ def triangles(vertices, counts, indices, holes):
     return np.asarray(out, dtype=int), np.asarray(ids, dtype=int)
 
 
-def load_usd(path, limit=3000, mapping=None, use_paths=False):
+def load_usd(
+    path,
+    limit=3000,
+    mapping=None,
+    use_paths=False,
+    *,
+    scope="/",
+    exclude=(),
+    time=None,
+    static_only=False,
+):
+    """Read a file or a live stage, optionally restricted to a static subtree."""
     import trimesh
-    from pxr import Usd, UsdGeom, UsdShade
+    from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 
-    stage = Usd.Stage.Open(str(path))
+    stage = path if isinstance(path, Usd.Stage) else Usd.Stage.Open(str(path))
+    start = stage.GetPrimAtPath(scope)
+    if not start:
+        raise ValueError(f"Unknown acoustic scope {scope}")
+    time = Usd.TimeCode.Default() if time is None else Usd.TimeCode(time)
     unit = UsdGeom.GetStageMetersPerUnit(stage)
     axis = UsdGeom.GetStageUpAxis(stage)
     root = stage.GetDefaultPrim()
     meta = root.GetAttribute("auralis:metadata").Get() if root else None
     scene = Scene(metadata=json.loads(meta) if meta else {"kind": "usd"})
-    cache = UsdGeom.XformCache()
+    cache = UsdGeom.XformCache(time)
 
     def material(prim):
         explicit = prim.GetAttribute("auralis:material").Get()
@@ -97,8 +112,13 @@ def load_usd(path, limit=3000, mapping=None, use_paths=False):
         return preset(label + " " + str(prim.GetPath()), mapping)
 
     skipped = set()
-    traversal = iter(Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()))
+    traversal = iter(Usd.PrimRange(start, Usd.TraverseInstanceProxies()))
     for prim in traversal:
+        if any(prim.GetPath().HasPrefix(p) for p in exclude) or (
+            static_only and prim.HasAPI(UsdPhysics.RigidBodyAPI)
+        ):
+            traversal.PruneChildren()
+            continue
         if prim.IsA(UsdGeom.PointInstancer):
             skipped.add(str(prim.GetPath()))
             traversal.PruneChildren()
@@ -106,7 +126,7 @@ def load_usd(path, limit=3000, mapping=None, use_paths=False):
         if not prim.IsA(UsdGeom.Gprim):
             continue
         obj = UsdGeom.Imageable(prim)
-        if obj.ComputeVisibility() == "invisible" or obj.ComputePurpose() == "guide":
+        if obj.ComputeVisibility(time) == "invisible" or obj.ComputePurpose() == "guide":
             continue
         matrix = np.array(cache.GetLocalToWorldTransform(prim))
         name = (
@@ -138,7 +158,7 @@ def load_usd(path, limit=3000, mapping=None, use_paths=False):
             vertices, faces = mesh.vertices, mesh.faces
         elif prim.IsA(UsdGeom.Mesh):
             obj = UsdGeom.Mesh(prim)
-            vertices = np.array(obj.GetPointsAttr().Get(), float)
+            vertices = np.array(obj.GetPointsAttr().Get(time), float)
             reverse = obj.GetOrientationAttr().Get() == "leftHanded"
         else:
             skipped.add(str(prim.GetPath()))
