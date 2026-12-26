@@ -84,6 +84,9 @@ def load_usd(
     exclude=(),
     time=None,
     static_only=False,
+    proxy=False,
+    bounds=None,
+    min_size=0.0,
 ):
     """Read a file or a live stage, optionally restricted to a static subtree."""
     import trimesh
@@ -100,6 +103,23 @@ def load_usd(
     meta = root.GetAttribute("auralis:metadata").Get() if root else None
     scene = Scene(metadata=json.loads(meta) if meta else {"kind": "usd"})
     cache = UsdGeom.XformCache(time)
+    boxes = UsdGeom.BBoxCache(time, ["default", "render", "proxy"])
+    if proxy:
+        scene.metadata = {"kind": "usd", "proxy": True}
+
+    def region(box):
+        bounds3d = box.ComputeAlignedRange()
+        if bounds3d.IsEmpty():
+            return None
+        corners = np.array([bounds3d.GetMin(), bounds3d.GetMax()]) * unit
+        if axis == "Y":
+            corners = corners[:, [0, 2, 1]] * [1, -1, 1]
+        lo, hi = np.sort(corners, axis=0)
+        if bounds is not None and (np.any(lo > bounds[1]) or np.any(hi < bounds[0])):
+            return None
+        if np.max(hi - lo) < min_size:
+            return None
+        return lo, np.maximum(hi, lo + 0.001)
 
     def material(prim):
         explicit = prim.GetAttribute("auralis:material").Get()
@@ -120,7 +140,17 @@ def load_usd(
             traversal.PruneChildren()
             continue
         if prim.IsA(UsdGeom.PointInstancer):
-            skipped.add(str(prim.GetPath()))
+            if proxy:
+                obj = UsdGeom.PointInstancer(prim)
+                if obj.ComputeVisibility(time) != "invisible" and obj.ComputePurpose() != "guide":
+                    ids = range(len(obj.GetProtoIndicesAttr().Get(time)))
+                    mask = obj.ComputeMaskAtTime(time)
+                    for i, box in enumerate(boxes.ComputePointInstanceWorldBounds(obj, list(ids))):
+                        extent = region(box)
+                        if extent and (not len(mask) or mask[i]):
+                            scene.box(f"{prim.GetPath()}_{i}", material(prim), *extent)
+            else:
+                skipped.add(str(prim.GetPath()))
             traversal.PruneChildren()
             continue
         if not prim.IsA(UsdGeom.Gprim):
@@ -128,6 +158,13 @@ def load_usd(
         obj = UsdGeom.Imageable(prim)
         if obj.ComputeVisibility(time) == "invisible" or obj.ComputePurpose() == "guide":
             continue
+        if proxy or bounds is not None or min_size:
+            extent = region(boxes.ComputeWorldBound(prim))
+            if not extent:
+                continue
+            if proxy:
+                scene.box(str(prim.GetPath()), material(prim), *extent)
+                continue
         matrix = np.array(cache.GetLocalToWorldTransform(prim))
         name = (
             str(prim.GetPath())
